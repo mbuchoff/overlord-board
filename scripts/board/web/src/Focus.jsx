@@ -287,18 +287,15 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
   // Closing it here works as on its row or its page.
   const canClose = Boolean(onCloseFleet && fleet.id && !fleet.overlord);
   const files = linkedCount(fleet);
-  // Close: an X at the top of the reply box's buttons (in the bottom row when
-  // there's no reply box).
   const close = canClose && (
-    <CloseFleetButton fleet={fleet} onCloseFleet={onCloseFleet} label={idle ? 'Close' : null} className={cn('rounded-full', canReply && 'mb-auto')} />
+    <CloseFleetButton fleet={fleet} onCloseFleet={onCloseFleet} label={idle ? 'Close' : null} className="rounded-full" />
   );
   const snooze = onSnooze && canRename(fleet) && (
     <Button size={idle ? 'sm' : 'icon-sm'} variant="outline" className="rounded-full" aria-label="Snooze" title="Snooze this fleet" onClick={() => onSnooze(fleet)}>
       <MoonStar />{idle && 'Snooze'}
     </Button>
   );
-  // Stay: a pin, to the right of the reply box (beside Got it when there's none).
-  // Pinning pushes it in: the pin drives down into the button, which stays
+  // Stay: a pin. Pinning pushes it in: the pin drives down into the button, which stays
   // pressed in (sunk, shadowed inside) while pinned (`.stay-pushed`, index.css).
   const pin = onStay && (
     <Button
@@ -359,6 +356,28 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
       )}
       <UrgentToggle fleet={fleet} onUrgent={onUrgent} compact />
       <span className="hidden shrink-0 text-xs text-muted-foreground xl:inline"><span className="font-mono">{agent.address}</span> {kindOf(agent)}{when ? ` · ${agoText(when, now)}` : ''}</span>
+    </div>
+  );
+  // How to go on from this entry, in one row under the reply box, which adds
+  // Send at its end.
+  const row = Boolean(gotIt || onSkip || onStay || canClose || snooze || files > 0) && (
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      {gotIt && <GotIt onGotIt={(event) => onGotIt(event, agent, key)} size="icon-sm" disabled={waits} />}
+      {canMark && (
+        <Button variant="outline" size="icon-sm" className="not-needed rounded-full" aria-label="Didn't need me" title="Didn't need me: takes it off the list like Got it, and saves this reply so focus mode can learn what to leave out" disabled={waits} onClick={(event) => onGotIt(event, agent, key, { why, text, at: when, turn: agent.turn })}>
+          <ThumbsDown />
+        </Button>
+      )}
+      {onSkip && <Button variant="outline" size="icon-sm" className="skip rounded-full" aria-label={waits ? 'Move on now' : 'Skip for now'} title={waits ? 'Move on now, without waiting for its answer' : 'Skip for now: show it again after the rest'} onClick={onSkip}><ArrowRight /></Button>}
+      {pin}
+      {snooze}
+      {close}
+      {waits && <WaitNote ends={ends} writing={writing} />}
+      {files > 0 && (
+        <Button size="sm" variant="ghost" className="ml-auto text-muted-foreground" title="Files its fleet's agents linked, below" onClick={() => document.getElementById(FILES)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+          <Paperclip />{files} {files === 1 ? 'file' : 'files'}
+        </Button>
+      )}
     </div>
   );
   const [slot, setSlot] = useState(null);
@@ -429,7 +448,7 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
           </p>
         </>
       )}
-      {(canReply || gotIt || onSkip || onStay || canClose || snooze || files > 0) && (
+      {(canReply || row) && (
       <div className="sticky bottom-0 -mx-6 -mb-5 grid gap-3 rounded-b-xl border-t bg-card/95 px-6 pt-3 pb-4 backdrop-blur-md">
       {canReply && (
         <MessageBox
@@ -440,34 +459,13 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
           now={now}
           autoFocus={cursor}
           keepScroll
-          aside={<>{!idle && close}{!idle && snooze}{pin}</>}
+          footer={row}
           onWriting={setComposing}
           onSending={sending}
           onFailed={failed}
         />
       )}
-      {(idle || gotIt || onSkip || (!canReply && (onStay || canClose || snooze)) || files > 0) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {gotIt && <GotIt onGotIt={(event) => onGotIt(event, agent, key)} size="icon-sm" disabled={waits} />}
-          {canMark && (
-            <Button variant="outline" size="icon-sm" className="not-needed rounded-full" aria-label="Didn't need me" title="Didn't need me: takes it off the list like Got it, and saves this reply so focus mode can learn what to leave out" disabled={waits} onClick={(event) => onGotIt(event, agent, key, { why, text, at: when, turn: agent.turn })}>
-              <ThumbsDown />
-            </Button>
-          )}
-          {!canReply && pin}
-          {onSkip && <Button variant="outline" size="icon-sm" className="skip rounded-full" aria-label={waits ? 'Move on now' : 'Skip for now'} title={waits ? 'Move on now, without waiting for its answer' : 'Skip for now: show it again after the rest'} onClick={onSkip}><ArrowRight /></Button>}
-          {waits && <WaitNote ends={ends} writing={writing} />}
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            {files > 0 && (
-              <Button variant="ghost" className="text-muted-foreground" title="Files its fleet's agents linked, below" onClick={() => document.getElementById(FILES)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
-                <Paperclip />{files} {files === 1 ? 'file' : 'files'}
-              </Button>
-            )}
-            {(idle || !canReply) && snooze}
-            {(idle || !canReply) && close}
-          </div>
-        </div>
-      )}
+      {!canReply && row}
       </div>
       )}
     </Card>

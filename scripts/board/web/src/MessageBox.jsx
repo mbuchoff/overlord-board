@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Loader2, LockKeyhole, Paperclip } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { draftKey, drafts } from './drafts.js';
 import { EffortButton } from './Effort.jsx';
 import { flushEffort } from './effort.js';
@@ -22,14 +23,15 @@ import { SecureText } from './SecureText.jsx';
 // saved in a private file in the agent's folder, and the message says only where.
 // `agent`: the agent it writes to, for the button that changes its effort. A
 // level just picked there goes in before the message, which then runs at it.
-// `aside`: controls of the page's own, stacked above Upload files.
+// `footer`: controls of the page's own for a row under the box, which then has
+// Send at its end. Without it, Send is the last button beside the box.
 // `deliver` sends what's typed somewhere else than as a message, such as an
 // answer to a prompt, whose draft is kept apart under `draft`, or by the caller
 // in `kept` ({ get, set }, like `drafts`). With `onSubmit` the box is one part
 // of a form: it has no Send button, and ⌘ Enter sends the form.
 // `onWriting` hears whether the user is in the middle of a message: something
 // is typed, a file is uploading, or the box for secure text is open.
-export function MessageBox({ address, agent, placeholder, sent = [], now, autoFocus, keepScroll = false, aside = null, draft, kept = drafts, deliver, onSubmit, onUploading, onWriting, onClose, onSending, onFailed }) {
+export function MessageBox({ address, agent, placeholder, sent = [], now, autoFocus, keepScroll = false, footer = null, draft, kept = drafts, deliver, onSubmit, onUploading, onWriting, onClose, onSending, onFailed }) {
   // What's typed is kept until sent, through reloads and rebuilt boxes.
   const to = draft ?? draftKey(address);
   const [text, setText] = useState(() => kept.get(to));
@@ -118,6 +120,19 @@ export function MessageBox({ address, agent, placeholder, sent = [], now, autoFo
     }
   }
 
+  const sendButton = !onSubmit && (
+    <Button
+      size="icon-sm"
+      className={cn('send rounded-full', footer && 'ml-auto')}
+      aria-label="Send"
+      title={sending ? 'Sending…' : uploading > 0 ? 'Sends once the files are uploaded' : 'Send (⌘ Enter)'}
+      disabled={!text.trim() || uploading > 0 || sending}
+      onClick={send}
+    >
+      {sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
+    </Button>
+  );
+
   return (
     <div className="mt-2 grid gap-2">
       <div className="flex items-stretch gap-2">
@@ -150,9 +165,8 @@ export function MessageBox({ address, agent, placeholder, sent = [], now, autoFo
             }
           }}
         />
-        {/* Upload files, Add secure text and Effort above Send, at the bottom of the box. */}
+        {/* What goes into the message: Upload files, Add secure text and Effort. */}
         <div className="flex shrink-0 flex-col justify-end gap-1">
-          {aside}
           <Button
             size="icon-sm"
             variant="outline"
@@ -176,18 +190,7 @@ export function MessageBox({ address, agent, placeholder, sent = [], now, autoFo
             <LockKeyhole />
           </Button>
           {agent && <EffortButton agent={agent} />}
-          {!onSubmit && (
-            <Button
-              size="icon-sm"
-              className="send rounded-full"
-              aria-label="Send"
-              title={sending ? 'Sending…' : uploading > 0 ? 'Sends once the files are uploaded' : 'Send (⌘ Enter)'}
-              disabled={!text.trim() || uploading > 0 || sending}
-              onClick={send}
-            >
-              {sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
-            </Button>
-          )}
+          {!footer && sendButton}
         </div>
         <input
           ref={chooser}
@@ -201,6 +204,7 @@ export function MessageBox({ address, agent, placeholder, sent = [], now, autoFo
           }}
         />
       </div>
+      {footer && <div className="flex items-end gap-2">{footer}{sendButton}</div>}
       <SecureText
         address={address}
         open={securing}
