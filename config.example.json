@@ -1,0 +1,52 @@
+{
+  "repos": "~/repos",
+  "ports": { "stable": 8790, "dev": 8791 },
+  "kinds": [
+    {
+      "id": "task",
+      "label": "Task",
+      "agents": ["claude", "codex"],
+      "titlePlaceholder": "e.g. seed catalog",
+      "requestPlaceholder": "What should the agent do?",
+      "folder": "tasks/{date}-{titleSlug}",
+      "tab": "{title}",
+      "name": "{titleSlug}",
+      "scheduled": true
+    },
+    {
+      "id": "notes",
+      "label": "Project notes",
+      "agents": ["codex"],
+      "titlePlaceholder": "e.g. community garden",
+      "requestPlaceholder": "Which notes should the agent summarize?",
+      "folder": "notes/{date}-{titleSlug}",
+      "tab": "notes - {title}",
+      "name": "notes-{titleSlug}",
+      "task": "{request}\n\nWrite a one-page summary in this folder."
+    },
+    {
+      "id": "intake",
+      "label": "Garden intake",
+      "ticket": "required",
+      "ticketPlaceholder": "GARDEN-12",
+      "agents": ["claude"],
+      "folder": "{ticket}-{titleSlug}",
+      "folderMode": "ticket-workspace",
+      "tab": "{ticketTitle}",
+      "name": "{ticket}",
+      "task": "{request}\n\nRecord the planting materials in a checklist."
+    }
+  ],
+  "ticketPattern": "GARDEN-[0-9]+",
+  "ticketLink": { "baseUrl": "https://tickets.example.org/items/", "keyPattern": "GARDEN-[0-9]+" },
+  "starters": {
+    "scheduled": [
+      {
+        "label": "Seed inventory",
+        "name": "Seed inventory",
+        "message": "List which seed types are in stock and flag any that need to be ordered."
+      }
+    ]
+  },
+  "emailTriggers": { "enabled": false, "kind": "task" }
+}

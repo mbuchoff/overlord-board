@@ -1,0 +1,5 @@
+interface:
+  display_name: "Robot Overlord"
+  short_description: "Manage all your herdr-app agents from one pane"
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,721 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { leftOut, sinceCleared, withoutProgress, addedRecord, afterDealt, afterReorder, reopened, afterShowing, afterSkip, awaitingAnswer, canMarkUnneeded, firstLine, focusEntry, focusOn, START, keepShown, needsYou, openQuestion, questionKey, removable, repliedKey, stayingWith, waitEnds, waitingKey, waitsOnUser, withoutQuestion } from './web/src/question.js';
+
+test('a reply that ends with a question in its own paragraph leaves that question open', () => {
+  assert.equal(openQuestion('The close button is done.\n\nShould I build them in that order?'), 'Should I build them in that order?');
+  assert.equal(openQuestion('Done.\n\n**Should I send your output to t1h8?**\n'), '**Should I send your output to t1h8?**');
+});
+
+test('a reply that asks something earlier but ends with a statement leaves no question open', () => {
+  assert.equal(openQuestion('Should I? I did it anyway.\n\nIt is on the stable board.'), null);
+  assert.equal(openQuestion('Here is the query:\n\n```sql\nselect 1 where a = ?\n```'), null);
+  assert.equal(openQuestion(null), null);
+});
+
+// Agents as the board sends them. A finished reply is { text, at }.
+const lead = (address, fields = {}) => ({ address, app: 'claude-code', state: 'done', unseen: false, reply: null, ...fields });
+const fleet = (priority, agents, fields = {}) => ({ id: `tb${priority}`, priority, name: `fleet ${priority}`, snooze: null, agents, ...fields });
+
+test('"Needs you" lists, highest priority first, a blocked or failed agent, an open question with the whole reply it ends, and an answer the user hasn\'t read', () => {
+  const fleets = [
+    fleet(3, [lead('t3', { unseen: true, reply: { text: 'All done.', at: 3 } })]),
+    fleet(1, [lead('t1', { state: 'blocked', latest: 'Allow this command?' })]),
+    fleet(2, [lead('t2', { reply: { text: 'Done.\n\nShip it?', at: 2 } })]),
+    fleet(4, [lead('t4', { state: 'error' })]),
+    fleet(5, [lead('t5', { reply: { text: 'Nothing to ask.', at: 5 } })]),
+  ];
+  assert.deepEqual(needsYou(fleets).map((n) => [n.agent.address, n.why, n.text, n.question]), [
+    ['t1', 'blocked', 'Allow this command?', undefined],
+    ['t2', 'question', 'Done.\n\nShip it?', 'Ship it?'],
+    ['t3', 'answer', 'All done.', undefined],
+    ['t4', 'error', null, undefined],
+  ]);
+});
+
+test('"Needs you" lists a worker blocked on a prompt before its lead, but not a worker that answered, failed or works', () => {
+  const approval = lead('w1', { state: 'blocked', latest: 'Approve?', prompt: { signature: 's' } });
+  const workers = [lead('w0', { unseen: true, reply: { text: 'Done. Next?', at: 1 } }), lead('w2', { state: 'error' }), lead('w3', { state: 'working' }), approval];
+  const waiting = fleet(2, [lead('t2', { unseen: true, reply: { text: 'Waiting on you in w1.', at: 2 } })], { worker_rows: workers });
+  const fleets = [waiting, fleet(1, [lead('t1', { unseen: true, reply: { text: 'Done.', at: 3 } })])];
+  assert.deepEqual(needsYou(fleets).map((n) => [n.agent.address, n.why, Boolean(n.worker)]), [['t1', 'answer', false], ['w1', 'blocked', true], ['t2', 'answer', false]]);
+  assert.deepEqual(needsYou([{ ...waiting, snooze: { until: null } }]), []);
+});
+
+test("a blocked worker's entry goes once it's answered, and leaves its lead's in place", () => {
+  const at = (state) => [fleet(1, [lead('t1', { unseen: true, reply: { text: 'Waiting.', at: 2 } })], { worker_rows: [lead('w1', { state })] })];
+  const before = keepShown(needsYou(at('blocked')), [], at('blocked'));
+  assert.deepEqual(before.needs.map((n) => n.agent.address), ['w1', 't1']);
+  assert.deepEqual(before.shown.map((r) => r.address), ['t1']);
+  assert.deepEqual(keepShown(needsYou(at('working')), before.shown, at('working')).needs.map((n) => n.agent.address), ['t1']);
+});
+
+test('staying with a worker keeps it shown after its prompt is answered', () => {
+  const fleets = [fleet(1, [lead('t1')], { worker_rows: [lead('w1', { state: 'working' })] })];
+  assert.equal(stayingWith([], fleets, 'w1').agent.address, 'w1');
+});
+
+test('"Needs you" leaves out snoozed fleets, and a question the user marked "Got it"', () => {
+  const fleets = [
+    fleet(1, [lead('t1', { reply: { text: 'Ship it?', at: 1 } })], { snooze: { until: null, name: 'fleet 1' } }),
+    fleet(2, [lead('t2', { reply: { text: 'Ship it?', at: 2 } })]),
+  ];
+  assert.deepEqual(needsYou(fleets, new Set(['t2@2'])), []);
+});
+
+test("an agent working again has likely had its question answered, but the overlord's question stays while it works on other messages", () => {
+  const fleets = [
+    fleet(0, [lead('t0', { state: 'working', reply: { text: 'Which first?', at: 7 } })], { overlord: true }),
+    fleet(1, [lead('t1', { state: 'working', reply: { text: 'Ship it?', at: 8 } })]),
+  ];
+  assert.deepEqual(needsYou(fleets).map((n) => [n.agent.address, n.why]), [['t0', 'question']]);
+});
+
+test('a reply shown under its question leaves the question out, since the question is shown on its own', () => {
+  assert.equal(withoutQuestion('The close button is done.\n\nShould I build them in that order?'), 'The close button is done.');
+  assert.equal(withoutQuestion('Ship it?'), '');
+});
+
+test('"Got it" takes the entry off "Needs you" at once, even while the server still counts that answer as unread', () => {
+  const fleets = [
+    fleet(1, [lead('t1', { unseen: true, reply: { text: 'Ship it?', at: 3 } })]),
+    fleet(2, [lead('t2', { unseen: true, reply: { text: 'It shipped.', at: 4 } })]),
+  ];
+  assert.deepEqual(needsYou(fleets, new Set(['t1@3', 't2@4'])), []);
+});
+
+test('a newer answer from an agent whose earlier one the user marked "Got it" is listed again', () => {
+  const fleets = [fleet(2, [lead('t2', { unseen: true, reply: { text: 'Now it is live.', at: 9 } })])];
+  assert.deepEqual(needsYou(fleets, new Set(['t2@4'])).map((n) => [n.agent.address, n.why]), [['t2', 'answer']]);
+});
+
+test('a reply sent from "Needs you" takes the entry off at once, and it stays off until the agent does something new', () => {
+  const asking = lead('t1', { reply: { text: 'Ship it?', at: 3 } });
+  const failed = lead('t2', { state: 'error', latest: 'API Error: 500' });
+  const replied = new Set([repliedKey(asking), repliedKey(failed)]);
+  assert.deepEqual(needsYou([fleet(1, [asking]), fleet(2, [failed])], new Set(), replied), []);
+  // It answered again, or failed again later: listed again.
+  const answeredAgain = lead('t1', { reply: { text: 'Shipped. Tag it too?', at: 9 } });
+  const failedAgain = { ...failed, since_ms: 99 };
+  assert.deepEqual(needsYou([fleet(1, [answeredAgain]), fleet(2, [failedAgain])], new Set(), replied).map((n) => [n.agent.address, n.why]), [['t1', 'question'], ['t2', 'error']]);
+});
+
+// "Needs you" as the page shows it, given what it showed last time.
+const shownNow = (fleets, shown = [], handled = new Set()) => keepShown(needsYou(fleets, handled), shown, fleets, handled);
+const answered = (address, turn, text, fields = {}) => lead(address, { turn, unseen: true, reply: { text, at: 1000 + turn }, ...fields });
+
+test('an answer stays in "Needs you" after Herdr counts it as read, until the user presses "Got it"', () => {
+  const first = shownNow([fleet(1, [answered('t1', 25, 'Trays labelled.')])]);
+  assert.deepEqual(first.needs.map((n) => [n.agent.address, n.why, n.text]), [['t1', 'answer', 'Trays labelled.']]);
+  const read = [fleet(1, [answered('t1', 25, 'Trays labelled.', { unseen: false })])];
+  const later = shownNow(read, first.shown);
+  assert.deepEqual(later.needs.map((n) => [n.agent.address, n.why, n.text]), [['t1', 'answer', 'Trays labelled.']]);
+  const gotIt = new Set([first.needs[0].key]);
+  assert.deepEqual(shownNow(read, later.shown, gotIt).needs, []);
+});
+
+test("the overlord's question, with the reply it ends, stays in \"Needs you\" while it works on something else", () => {
+  const overlord = (fields) => fleet(0, [lead('t0', { turn: 7, reply: { text: 'Done.\n\nShall I go on?', at: 50 }, ...fields })], { overlord: true });
+  const first = shownNow([overlord({ state: 'done' })]);
+  const busy = shownNow([overlord({ state: 'working', reply: { text: 'Reading the report', at: 60 } })], first.shown);
+  assert.deepEqual(busy.needs.map((n) => [n.why, n.text, n.question, n.agent.state]), [['question', 'Done.\n\nShall I go on?', 'Shall I go on?', 'working']]);
+});
+
+test("an entry the user replied to from the board doesn't come back while the agent works on the reply", () => {
+  const first = shownNow([fleet(1, [answered('t1', 3, 'Which branch?')])]);
+  const replied = new Set([first.needs[0].key]);
+  const working = [fleet(1, [answered('t1', 3, 'Which branch?', { state: 'working', unseen: false })])];
+  assert.deepEqual(shownNow(working, first.shown, replied).needs, []);
+});
+
+test("a newer answer from the same agent takes the old entry's place, and an answer the user read in Herdr after moving on isn't kept", () => {
+  const first = shownNow([fleet(1, [answered('t1', 3, 'Old answer.')])]);
+  const newer = shownNow([fleet(1, [answered('t1', 4, 'New answer.')])], first.shown);
+  assert.deepEqual(newer.needs.map((n) => n.text), ['New answer.']);
+  const movedOn = shownNow([fleet(1, [answered('t1', 5, 'Read in Herdr.', { unseen: false })])], newer.shown);
+  assert.deepEqual(movedOn.needs, []);
+});
+
+test('an answer stays in "Needs you" when the user changes the agent\'s effort before replying, which Herdr can count as a turn', () => {
+  const read = answered('t1', 3, 'Here are the two options.', { unseen: false });
+  const first = shownNow([fleet(1, [{ ...read, unseen: true }])]);
+  const { needs } = shownNow([fleet(1, [{ ...read, turn: 4 }])], first.shown);
+  assert.deepEqual(needs.map((n) => n.text), ['Here are the two options.']);
+});
+
+test('an entry leaves "Needs you" when its fleet closes, and one blocked on a prompt leaves once it is answered in Herdr', () => {
+  const first = shownNow([fleet(1, [answered('t1', 3, 'Done.')]), fleet(2, [lead('t2', { state: 'blocked', latest: 'Allow?' })])]);
+  assert.equal(first.needs.length, 2);
+  assert.deepEqual(shownNow([fleet(2, [lead('t2', { state: 'working' })])], first.shown).needs, []);
+});
+
+test('a fleet the user adds to "Needs you" from its page shows its latest message, and stays while it works and answers again, until the user presses "Got it"', () => {
+  const idle = answered('t1', 3, 'Draft is ready.', { unseen: false });
+  const shown = [addedRecord(idle, 5000)];
+  const first = shownNow([fleet(1, [idle])], shown);
+  assert.deepEqual(first.needs.map((n) => [n.agent.address, n.why, n.text]), [['t1', 'added', 'Draft is ready.']]);
+  const working = shownNow([fleet(1, [answered('t1', 3, 'Draft is ready.', { state: 'working', unseen: false })])], first.shown);
+  assert.deepEqual(working.needs.map((n) => n.why), ['added']);
+  // The user read its next answer in Herdr.
+  const answeredAgain = [fleet(1, [answered('t1', 4, 'Second draft.', { unseen: false })])];
+  const later = shownNow(answeredAgain, working.shown);
+  assert.deepEqual(later.needs.map((n) => [n.why, n.text]), [['added', 'Second draft.']]);
+  assert.deepEqual(shownNow(answeredAgain, later.shown, new Set([first.needs[0].key])).needs, []);
+});
+
+test("pressing a fleet's bell again takes off everything of that fleet's that 'Got it' can, and it can be added again", () => {
+  const idle = answered('t1', 3, 'Draft is ready.', { unseen: false });
+  const fleets = [
+    fleet(1, [idle]),
+    fleet(2, [answered('t2', 1, 'Done.'), answered('t3', 1, 'Done.\n\nShip it?'), lead('t4', { state: 'blocked' })]),
+    fleet(3, [lead('t5', { state: 'error' })]),
+  ];
+  const { needs, shown } = shownNow(fleets, [addedRecord(idle, 5000)]);
+  const off = (id) => removable(needs, id).map((n) => n.agent.address);
+  assert.deepEqual([off('tb1'), off('tb2'), off('tb3')], [['t1'], ['t2', 't3'], []]);
+  const handled = new Set(removable(needs, 'tb1').map((n) => n.key));
+  const after = shownNow(fleets, shown, handled);
+  assert.deepEqual(after.needs.map((n) => n.agent.address), ['t2', 't3', 't4', 't5']);
+  const again = shownNow(fleets, [...after.shown, addedRecord(idle, 6000)], handled);
+  assert.equal(again.needs[0].why, 'added');
+});
+
+test('a fleet the user added stays off "Needs you" while it is snoozed and comes back when it wakes, but leaves for good when it closes', () => {
+  const agent = lead('t1', { turn: 2 });
+  const shown = [addedRecord(agent, 5000)];
+  const snoozed = shownNow([fleet(1, [agent], { snooze: { until: 9e12 } })], shown);
+  assert.deepEqual(snoozed.needs, []);
+  assert.deepEqual(shownNow([fleet(1, [agent])], snoozed.shown).needs.map((n) => n.why), ['added']);
+  const closed = shownNow([fleet(2, [lead('t2')])], snoozed.shown);
+  assert.deepEqual(closed.needs, []);
+  assert.deepEqual(shownNow([fleet(1, [agent])], closed.shown).needs, []);
+});
+
+test('kept entries keep priority order with new ones', () => {
+  const first = shownNow([fleet(3, [answered('t3', 1, 'Three.')])]);
+  const both = shownNow([fleet(1, [answered('t1', 1, 'One.')]), fleet(3, [answered('t3', 1, 'Three.', { unseen: false })])], first.shown);
+  assert.deepEqual(both.needs.map((n) => n.text), ['One.', 'Three.']);
+  assert.equal(both.needs[1].key, questionKey(answered('t3', 1, 'Three.')));
+});
+
+test("a folded entry shows the message's first line of prose, without markdown marks or code", () => {
+  assert.equal(firstLine('**Request changes.** See [the report](/r/x.md) and `PR 12`.\n\nMore.'), 'Request changes. See the report and PR 12.');
+  assert.equal(firstLine('\n## The ask\n- first point'), 'The ask');
+  assert.equal(firstLine('```\nnpm test\n```\n> Quoted answer'), 'Quoted answer');
+  assert.equal(firstLine(null), '');
+});
+
+test("the overlord's reply to notes that agents exited normally isn't listed as a new answer, but its question still is", () => {
+  const quiet = (text) => ({ text, at: 1, quiet: true });
+  const fleets = [
+    fleet(0, [lead('t0', { unseen: true, reply: quiet('Noted.') })], { overlord: true }),
+    fleet(1, [lead('t1', { unseen: true, reply: quiet('Worker t9 finished.') })]),
+  ];
+  assert.deepEqual(needsYou(fleets).map((n) => [n.agent.address, n.why]), [['t1', 'answer']]);
+  const asking = [fleet(0, [lead('t0', { unseen: true, reply: quiet('It exited.\n\nShould I reopen it?') })], { overlord: true })];
+  assert.deepEqual(needsYou(asking).map((n) => n.why), ['question']);
+});
+
+test("an unread answer from the overlord stays on \"Needs you\" after it quietly answers a note that an agent exited", () => {
+  const before = [fleet(0, [lead('t0', { unseen: true, turn: 5, reply: { text: 'The board is promoted.', at: 1 } })], { overlord: true })];
+  const first = keepShown(needsYou(before), [], before);
+  const after = [fleet(0, [lead('t0', { unseen: true, turn: 6, reply: { text: 'Noted.', at: 2, quiet: true } })], { overlord: true })];
+  const { needs } = keepShown(needsYou(after), first.shown, after);
+  assert.deepEqual(needs.map((n) => [n.agent.address, n.why, n.text]), [['t0', 'answer', 'The board is promoted.']]);
+});
+
+// Focus mode goes through "Needs you" one entry at a time.
+const needFrom = (address, priority) => ({ fleet: { priority }, agent: { address }, why: 'answer' });
+// The skips of these agents' entries, as focus mode keeps them.
+const skipsOf = (...addresses) => addresses.map((address) => waitingKey(needFrom(address)));
+
+test('focus mode starts on the highest-priority entry in "Needs you"', () => {
+  assert.equal(focusOn([needFrom('t2', 2), needFrom('t5', 5)], null, []).agent.address, 't2');
+});
+
+test('focus mode stays on the entry it shows while that entry still needs the user, even when a higher-priority one arrives', () => {
+  assert.equal(focusOn([needFrom('t1', 1), needFrom('t5', 5)], 't5', []).agent.address, 't5');
+});
+
+test('once the user deals with the entry focus mode shows, it moves to whichever entry is then highest', () => {
+  assert.equal(focusOn([needFrom('t1', 1), needFrom('t2', 2)], 't5', []).agent.address, 't1');
+});
+
+// What pressing 'Skip for now' does: the entry goes to the back of the line
+// and focus mode picks again.
+const skipAll = (needs, presses) => {
+  let place = START;
+  const shown = [];
+  for (let i = 0; i <= presses; i += 1) {
+    const need = focusOn(needs, null, place.skipped);
+    shown.push(need.agent.address);
+    place = afterSkip(place, need, null);
+  }
+  return shown;
+};
+
+test("pressing 'Skip for now' again and again goes through every entry in turn, back to the first and round again", () => {
+  const needs = [needFrom('t1', 1), needFrom('t2', 2), needFrom('t3', 3)];
+  assert.deepEqual(skipAll(needs, 6), ['t1', 't2', 't3', 't1', 't2', 't3', 't1']);
+});
+
+test("an entry that arrives after the user skipped others comes before them, in priority order", () => {
+  const needs = [needFrom('t1', 1), needFrom('t2', 2), needFrom('t4', 4)];
+  assert.equal(focusOn(needs, null, skipsOf('t1', 't2')).agent.address, 't4');
+});
+
+// What focus mode shows after the fleets go from one order to another. Fleet
+// "a" is led by agent "a"; the ones in `needing` need the user.
+const focusAfter = (before, after, needing, { current, skipped = [] }) => {
+  const fleets = after.map((id, i) => ({ id, priority: i + 1, agents: [{ address: id }] }));
+  const needs = fleets.filter((f) => needing.includes(f.id)).map((f) => ({ fleet: f, agent: f.agents[0], why: 'answer' }));
+  const place = afterReorder({ current, skipped: skipsOf(...skipped) }, needs, fleets, before);
+  return focusOn(needs, place.current, place.skipped).agent.address;
+};
+
+test('moving a fleet that needs the user above the one focus mode shows moves focus to it', () => {
+  assert.equal(focusAfter(['a', 'b', 'c'], ['c', 'a', 'b'], ['a', 'b', 'c'], { current: 'a' }), 'c');
+});
+
+test('moving the fleet focus mode shows down moves focus to the highest one now above it', () => {
+  assert.equal(focusAfter(['a', 'b', 'c'], ['b', 'c', 'a'], ['a', 'b', 'c'], { current: 'a' }), 'b');
+});
+
+test('a skipped fleet that the user moves up is no longer skipped, while the others stay skipped', () => {
+  assert.equal(focusAfter(['a', 'b', 'c'], ['b', 'a', 'c'], ['a', 'b', 'c'], { current: 'c', skipped: ['a', 'b'] }), 'b');
+});
+
+test('moving one fleet down leaves the skipped fleets it passes skipped', () => {
+  assert.equal(focusAfter(['a', 'b', 'c', 'd', 'e'], ['b', 'c', 'd', 'e', 'a'], ['b', 'c', 'd', 'e'], { current: null, skipped: ['a', 'b', 'c'] }), 'd');
+  assert.equal(focusAfter(['a', 'b', 'c', 'd'], ['a', 'c', 'd', 'b'], ['a', 'b', 'c', 'd'], { current: 'b', skipped: ['a', 'c'] }), 'd');
+});
+
+test('focus mode opened again keeps the skips whose entries still need the user, and starts at the highest of the others', () => {
+  const needs = [needFrom('t1', 1), needFrom('t2', 2), needFrom('t3', 3)];
+  const place = reopened({ skipped: skipsOf('t2', 'gone', 't1'), skippedUrgent: ['gone'] }, needs);
+  assert.deepEqual([place.skipped, place.skippedUrgent], [skipsOf('t2', 't1'), []]);
+  assert.equal(focusOn(needs, place.current, place.skipped).agent.address, 't3');
+  assert.deepEqual(reopened(null, needs), START);
+});
+
+test('an urgent fleet the user skipped does not take over again when focus mode is opened again', () => {
+  const urgent = needFrom('t2', 2);
+  const needs = [needFrom('t1', 1), { ...urgent, fleet: { ...urgent.fleet, urgent: true } }];
+  const place = reopened(afterSkip(START, needs[1], null), needs);
+  assert.equal(focusEntry(needs, place).need.agent.address, 't1');
+});
+
+test('dealing with an entry the user skipped before ends its skip, and leaves the others skipped', () => {
+  assert.deepEqual(afterDealt({ ...START, skipped: skipsOf('t1', 't2', 't3') }, ['t2'], [needFrom('t1', 1), needFrom('t3', 3)]).skipped, skipsOf('t1', 't3'));
+});
+
+test('focus mode stays on its entry when a reorder puts nothing that needs the user above it', () => {
+  assert.equal(focusAfter(['a', 'b', 'c', 'd'], ['a', 'b', 'd', 'c'], ['a', 'b', 'c', 'd'], { current: 'b', skipped: ['a'] }), 'b');
+  assert.equal(focusAfter(['a', 'b', 'c'], ['c', 'a', 'b'], ['a', 'b'], { current: 'a' }), 'a');
+});
+
+test('a fleet that opens or closes is not a reorder, so focus mode stays on its entry', () => {
+  assert.equal(focusAfter(['a', 'b', 'c'], ['new', 'b', 'c'], ['new', 'b', 'c'], { current: 'c' }), 'c');
+});
+
+test('focus mode shows nothing once "Needs you" is empty', () => {
+  assert.equal(focusOn([], 't1', ['t1']), null);
+});
+
+test('staying with an agent shows its "Needs you" entry while it has one', () => {
+  const needs = [needFrom('t1', 1), needFrom('t5', 5)];
+  assert.equal(stayingWith(needs, [], 't5'), needs[1]);
+});
+
+test('staying with an agent keeps showing it after the user deals with it, as it is now', () => {
+  const agent = lead('t5', { state: 'working', reply: { text: 'On it.', at: 9 } });
+  const shown = stayingWith([needFrom('t1', 1)], [fleet(1, [lead('t1')]), fleet(5, [agent])], 't5');
+  assert.equal(shown.agent, agent);
+  assert.equal(shown.why, 'stay');
+  assert.equal(shown.text, 'On it.');
+});
+
+test('staying ends when the agent is gone, and does nothing when the user stays with no one', () => {
+  assert.equal(stayingWith([needFrom('t1', 1)], [fleet(1, [lead('t1')])], 't5'), null);
+  assert.equal(stayingWith([needFrom('t1', 1)], [fleet(1, [lead('t1')])], null), null);
+});
+
+// Focus mode open while the fleets change. A fleet here is { id, urgent, turn,
+// state }, led by the agent of the same name, whose answer to that turn the
+// user hasn't read; `pinned` is the agent the user stays with.
+const focusMode = (pinned = null) => {
+  let place = START;
+  let listed = [];
+  let now = null;
+  let awaited = null;
+  const dealt = new Set();
+  return {
+    show(...states) {
+      const fleets = states.map(({ id, urgent = false, turn = 1, state = 'done' }, i) => fleet(i + 1, [answered(id, turn, `Answer ${turn}.`, { state })], { id, urgent }));
+      const { needs, shown } = keepShown(needsYou(fleets, dealt), listed, fleets, dealt);
+      listed = shown;
+      now = focusEntry(needs, place, stayingWith(needs, fleets, pinned), awaitingAnswer(needs, fleets, awaited));
+      place = afterShowing(place, now.need, now.interrupted);
+      return now.need.agent.address;
+    },
+    // The user writes to the agent shown, and focus waits for its answer.
+    write() {
+      dealt.add(now.need.key);
+      awaited = now.need.agent.address;
+    },
+    timeUp() {
+      awaited = null;
+    },
+    interrupted: () => now.interrupted?.agent.address ?? null,
+    skip() {
+      place = afterSkip(place, now.need, now.interrupted);
+    },
+    // The user deals with the entry shown, which leaves these states.
+    finish(...states) {
+      const { address } = now.need.agent;
+      const fleets = states.map(({ id, urgent = false }, i) => fleet(i + 1, [answered(id, 1, 'Answer 1.')], { id, urgent }));
+      const { needs } = shownNow(fleets);
+      place = afterDealt(place, [address], needs, stayingWith(needs, fleets, pinned));
+      const shown = this.show(...states);
+      return { shown, interrupted: now.interrupted?.agent.address ?? null };
+    },
+  };
+};
+const working = (id, fields = {}) => ({ id, state: 'working', ...fields });
+
+test('focus mode switches to an urgent fleet as soon as its agent is ready for the user, and afterwards goes back to the entry it was on', () => {
+  const focus = focusMode();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, working('u', { urgent: true })), 'a');
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, { id: 'u', urgent: true }), 'u');
+  // The user replies to it; a fleet above the one they were on answers meanwhile.
+  assert.equal(focus.show({ id: 'new' }, { id: 'a' }, { id: 'b' }), 'a');
+});
+
+test('focus mode switches to a fleet already waiting on the user when it is marked urgent', () => {
+  const focus = focusMode();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }), 'a');
+  assert.equal(focus.show({ id: 'a' }, { id: 'b', urgent: true }), 'b');
+});
+
+test('an urgent fleet takes over even from the agent the user stays with, and focus mode goes back to that agent afterwards', () => {
+  const focus = focusMode('a');
+  assert.equal(focus.show(working('a'), { id: 'b' }, working('u', { urgent: true })), 'a');
+  assert.equal(focus.show(working('a'), { id: 'b' }, { id: 'u', urgent: true }), 'u');
+  assert.equal(focus.show(working('a'), { id: 'b' }), 'a');
+});
+
+test('a second urgent fleet waits until the user has dealt with the first, then comes before the entry focus mode was on', () => {
+  const focus = focusMode();
+  focus.show({ id: 'a' }, working('u1', { urgent: true }), working('u2', { urgent: true }));
+  assert.equal(focus.show({ id: 'a' }, working('u1', { urgent: true }), { id: 'u2', urgent: true }), 'u2');
+  assert.equal(focus.show({ id: 'a' }, { id: 'u1', urgent: true }, { id: 'u2', urgent: true }), 'u2');
+  assert.equal(focus.show({ id: 'a' }, { id: 'u1', urgent: true }), 'u1');
+  assert.equal(focus.show({ id: 'a' }), 'a');
+});
+
+test("a skip covers only the answer the user skipped: the agent's next one takes its place by priority, also when focus mode is opened again", () => {
+  const needsAt = (turn) => shownNow([fleet(1, [answered('a', turn, `Answer ${turn}.`)]), fleet(2, [answered('b', 1, 'Answer 1.')])]).needs;
+  const place = afterSkip(START, needsAt(1)[0], null);
+  const shownIn = (from, needs) => focusEntry(needs, from).need.agent.address;
+  assert.equal(shownIn(place, needsAt(1)), 'b');
+  assert.equal(shownIn(reopened(place, needsAt(1)), needsAt(1)), 'b');
+  assert.equal(shownIn(place, needsAt(2)), 'a');
+  assert.equal(shownIn(reopened(place, needsAt(2)), needsAt(2)), 'a');
+});
+
+test("a new answer from a skipped agent waits until the user is done with the entry they're on", () => {
+  const focus = focusMode();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, { id: 'c' }), 'a');
+  focus.skip();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, { id: 'c' }), 'b');
+  assert.equal(focus.show({ id: 'a', turn: 2 }, { id: 'b' }, { id: 'c' }), 'b');
+  assert.equal(focus.show({ id: 'a', turn: 2 }, { id: 'c' }), 'a');
+});
+
+test('an urgent fleet that is still on "Needs you" doesn\'t take over while its agent is busy with something else', () => {
+  // Listed on another page before it was marked, and busy again since.
+  const agent = answered('u', 1, 'Answer 1.', { state: 'working' });
+  const fleets = [fleet(1, [answered('b', 1, 'Answer 1.')]), fleet(2, [agent], { urgent: true })];
+  const before = keepShown(needsYou([fleet(2, [answered('u', 1, 'Answer 1.')])]), [], [fleet(2, [agent])]).shown;
+  const { needs } = keepShown(needsYou(fleets), before, fleets);
+  assert.deepEqual(needs.map((n) => n.agent.address).sort(), ['b', 'u']);
+  assert.equal(focusEntry(needs, { ...START, current: 'b', shown: 'b' }, null).need.agent.address, 'b');
+});
+
+test("'Skip for now' on an urgent fleet goes back to the entry focus mode was on, until that fleet's agent has something new", () => {
+  const focus = focusMode();
+  focus.show({ id: 'a' }, { id: 'b' });
+  const waiting = [{ id: 'a' }, { id: 'b' }, { id: 'u', urgent: true }];
+  assert.equal(focus.show(...waiting), 'u');
+  focus.skip();
+  assert.equal(focus.show(...waiting), 'a');
+  assert.equal(focus.show(...waiting), 'a');
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, { id: 'u', urgent: true, turn: 2 }), 'u');
+});
+
+test('an urgent fleet the user skipped comes back once they finish another entry, not when they only skip others', () => {
+  const focus = focusMode();
+  const u = { id: 'u', urgent: true };
+  focus.show({ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' });
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, u), 'u');
+  focus.skip();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, u), 'a');
+  focus.skip();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, u), 'b');
+  assert.deepEqual(focus.finish({ id: 'a' }, { id: 'c' }, { id: 'd' }, u), { shown: 'u', interrupted: null });
+  // Skipped again, it lets the user finish one more; "a" is still skipped.
+  focus.skip();
+  assert.equal(focus.show({ id: 'a' }, { id: 'c' }, { id: 'd' }, u), 'c');
+  assert.deepEqual(focus.finish({ id: 'a' }, { id: 'd' }, u), { shown: 'u', interrupted: null });
+  assert.deepEqual(focus.finish({ id: 'a' }, { id: 'd' }), { shown: 'd', interrupted: null });
+});
+
+test('taking the urgent mark off the fleet that took over leaves focus mode on it until the user has dealt with it, then goes back to the entry it was on', () => {
+  for (const pinned of [null, 'b']) {
+    const focus = focusMode(pinned);
+    assert.equal(focus.show(working('u', { urgent: true }), working('a'), { id: 'b' }), 'b');
+    assert.equal(focus.show({ id: 'u', urgent: true }, working('a'), { id: 'b' }), 'u');
+    assert.equal(focus.show({ id: 'u' }, working('a'), { id: 'b' }), 'u');
+    assert.equal(focus.show({ id: 'u' }, { id: 'a' }, { id: 'b' }), 'u');
+    assert.equal(focus.show({ id: 'a' }, { id: 'b' }), 'b');
+  }
+});
+
+test("'Skip for now' still leaves a fleet that took over once its urgent mark is off, and another urgent fleet still takes over from it", () => {
+  const takenOver = () => {
+    const focus = focusMode();
+    focus.show({ id: 'a' }, working('u', { urgent: true }));
+    focus.show({ id: 'a' }, { id: 'u', urgent: true });
+    assert.equal(focus.show({ id: 'a' }, { id: 'u' }), 'u');
+    return focus;
+  };
+  const skipping = takenOver();
+  skipping.skip();
+  assert.equal(skipping.show({ id: 'a' }, { id: 'u' }), 'a');
+  assert.equal(takenOver().show({ id: 'a' }, { id: 'u' }, { id: 'v', urgent: true }), 'v');
+});
+
+test('"Needs you" lists the urgent fleets by priority, then the others by priority, including answers the user has since read in Herdr', () => {
+  const fleets = (unseen) => [
+    fleet(1, [answered('t1', 1, 'One.')]),
+    fleet(2, [answered('t2', 1, 'Two.', { unseen })], { urgent: true }),
+    fleet(3, [answered('t3', 1, 'Three.')]),
+    fleet(4, [answered('t4', 1, 'Four.')], { urgent: true }),
+  ];
+  const first = shownNow(fleets(true));
+  assert.deepEqual(first.needs.map((n) => n.agent.address), ['t2', 't4', 't1', 't3']);
+  assert.deepEqual(shownNow(fleets(false), first.shown).needs.map((n) => n.agent.address), ['t2', 't4', 't1', 't3']);
+});
+
+test("a scheduled run isn't listed while it runs or when it found nothing, but is when it waits on the user or failed", () => {
+  const listed = (fields) => needsYou([fleet(1, [lead('t1', { turn: 2, unseen: true, reply: { text: 'Shall I go on?', at: 2 }, ...fields })])]).length;
+  assert.equal(listed({}), 1);
+  assert.equal(listed({ scheduled: 'running', unseen: false }), 0);
+  assert.equal(listed({ scheduled: 'quiet', unseen: false }), 0);
+  assert.equal(listed({ scheduled: 'running', state: 'blocked' }), 1);
+  assert.equal(listed({ scheduled: 'running', state: 'error' }), 1);
+});
+
+test("an answer already listed stays listed while a scheduled run goes on in the same chat and after one that found nothing", () => {
+  const before = [fleet(1, [lead('t1', { turn: 2, unseen: true, reply: { text: 'All done.', at: 2 } })])];
+  const first = keepShown(needsYou(before), [], before);
+  const after = (fields) => [fleet(1, [lead('t1', { turn: 3, reply: { text: 'Nothing new.', at: 3 }, ...fields })])];
+  const listed = (fleets) => keepShown(needsYou(fleets), first.shown, fleets).needs.map((n) => n.text);
+  assert.deepEqual(listed(after({ scheduled: 'quiet' })), ['All done.']);
+  assert.deepEqual(listed(after({ scheduled: 'running' })), ['All done.']);
+  assert.deepEqual(listed(after({})), []);
+});
+
+test("Didn't need me is offered on an agent's reply, with or without a question, and nothing else", () => {
+  assert.equal(canMarkUnneeded('answer'), true);
+  assert.equal(canMarkUnneeded('question'), true);
+  for (const why of ['added', 'blocked', 'error', 'stay']) assert.equal(canMarkUnneeded(why), false, why);
+});
+
+// A lead with a new answer the board's model has read (needless.mjs).
+const judgedLead = (turn, kind, fields = {}) => lead('t1', { unseen: true, turn, reply: { text: `reply ${turn}`, at: turn, user_at: null, kind }, ...fields });
+const hiding = { hideNeedless: true };
+
+test('with the setting on, a new answer that says nothing needs the user is not listed, nor one still being read; anything else is', () => {
+  const listed = (kind, options, fields) => needsYou([fleet(1, [judgedLead(5, kind, fields)])], new Set(), new Set(), options).length;
+  assert.deepEqual(['nothing', 'settled', 'checking', 'ask', 'news', undefined].map((kind) => listed(kind, hiding)), [0, 0, 0, 1, 1, 1]);
+  assert.equal(listed('nothing', {}), 1);
+  assert.equal(listed('nothing', hiding, { snooze_ended: true }), 1);
+  assert.equal(listed('nothing', hiding, { state: 'blocked' }), 1);
+});
+
+test('the fleets left out are those whose new answer says nothing needs the user', () => {
+  const fleets = [fleet(1, [judgedLead(5, 'nothing')]), fleet(2, [lead('t2', { unseen: true, reply: { text: 'x', at: 1, kind: 'news' } })]), fleet(3, [lead('t3', { unseen: true, reply: { text: 'x', at: 1, kind: 'checking' } })])];
+  assert.deepEqual(leftOut(fleets).map((o) => [o.fleet.id, o.text]), [['tb1', 'reply 5']]);
+  assert.deepEqual(leftOut(fleets, new Set(['t1@5'])), []);
+});
+
+test("progress doesn't push out what still waits for the user, unless it settles an earlier request or they've written since", () => {
+  const after = (firstKind, reply, options = hiding) => {
+    const before = [fleet(1, [judgedLead(5, firstKind)])];
+    const { shown } = keepShown(needsYou(before, new Set(), new Set(), options), [], before, new Set(), options);
+    const now = [fleet(1, [judgedLead(6, 'nothing', { reply: { text: 'reply 6', at: 6, user_at: null, kind: 'nothing', ...reply } })])];
+    return keepShown(needsYou(now, new Set(), new Set(), options), shown, now, new Set(), options).needs.map((n) => n.text);
+  };
+  assert.deepEqual(after('news'), ['reply 5']);
+  assert.deepEqual(after('ask'), ['reply 5']);
+  assert.deepEqual(after('ask', { kind: 'settled' }), []);
+  assert.deepEqual(after('news', { kind: 'settled' }), ['reply 5']);
+  // While it's being read, whatever was listed stays.
+  assert.deepEqual(after('ask', { kind: 'checking' }), ['reply 5']);
+  // The user has written to the agent since, so they've dealt with it.
+  assert.deepEqual(after('news', { user_at: 6 }), []);
+  // With the setting off, the newer answer takes its place.
+  assert.deepEqual(after('news', {}, {}), ['reply 6']);
+});
+
+test('turning the setting on takes off an entry already listed, and turning it off brings it back', () => {
+  const fleets = [fleet(1, [judgedLead(5, 'nothing')])];
+  const off = keepShown(needsYou(fleets), [], fleets);
+  assert.equal(off.needs.length, 1);
+  const on = keepShown(needsYou(fleets, new Set(), new Set(), hiding), off.shown, fleets, new Set(), hiding);
+  assert.equal(on.needs.length, 0);
+  assert.equal(keepShown(needsYou(fleets), on.shown, fleets).needs.length, 1);
+});
+
+test("the overlord's reply is cut to what it said since the user last dealt with its entry", () => {
+  const parts = [{ text: 'one', at: 1 }, { text: 'two', at: 2 }, { text: 'three', at: 3 }];
+  const fleets = [fleet(0, [lead('t1', { reply: { text: 'one, two and three', at: 3, parts } })], { overlord: true })];
+  const reply = (...keys) => sinceCleared(fleets, new Set(keys))[0].agents[0].reply;
+  assert.equal(reply().text, 'one, two and three');
+  assert.equal(reply('t1@1').text, 'two\n\n---\n\nthree');
+  assert.equal(reply('t1@1', 't1@2', 't9@3').text, 'three');
+  assert.equal(reply('t1@2').cleared_at, 2);
+  assert.equal(reply('t1@3').text, 'one, two and three');
+});
+
+test('a request the page never showed is listed once only progress follows it, until dealt with', () => {
+  const pending = { text: 'Done.\n\nShip it?', at: 4, asks: true };
+  const now = (kind, extra = {}) => [fleet(1, [judgedLead(5, kind, { reply: { text: 'reply 5', at: 5, user_at: null, kind, pending, ...extra } })])];
+  const listed = (fleets, dealt = new Set()) => keepShown(needsYou(fleets, dealt, new Set(), hiding), [], fleets, dealt, hiding).needs.map((n) => [n.why, n.question, n.key, n.at]);
+  assert.deepEqual(listed(now('nothing')), [['question', 'Ship it?', 't1@4', 4]]);
+  assert.deepEqual(listed(now('nothing'), new Set(['t1@4'])), []);
+  assert.deepEqual(listed(now('settled')), []);
+  assert.deepEqual(listed(now('nothing', { user_at: 5 })), []);
+});
+
+test("progress is taken out of the overlord's reply, and an entry with nothing else isn't listed", () => {
+  const board = (...kinds) => [fleet(0, [lead('t1', { unseen: true, reply: { text: 'all', at: kinds.length, parts: kinds.map((kind, i) => ({ text: `part ${i + 1}`, at: i + 1, kind })) } })], { overlord: true })];
+  const listed = (...kinds) => needsYou(withoutProgress(board(...kinds)), new Set(), new Set(), hiding).map((n) => [n.text, questionKey(n.agent)]);
+  assert.deepEqual(listed('news', 'nothing', 'ask', 'checking'), [['part 1\n\n---\n\npart 3', 't1@3']]);
+  assert.deepEqual(listed('nothing', 'settled'), []);
+  assert.deepEqual(listed('news', 'ask'), [['all', 't1@2']]);
+});
+
+test('news to read, or a fleet the user added, does not make it wait for them; a request does', () => {
+  const need = (why, kind, asks) => ({ why, asks, agent: { reply: { kind } } });
+  assert.equal(waitsOnUser(need('answer', 'news')), false);
+  assert.equal(waitsOnUser(need('added', 'ask')), false);
+  assert.equal(waitsOnUser(need('answer', 'ask')), true);
+  assert.equal(waitsOnUser(need('question', 'ask')), true);
+  assert.equal(waitsOnUser(need('blocked')), true);
+  // One that couldn't be sorted may be a request.
+  assert.equal(waitsOnUser(need('answer', null)), true);
+  // An earlier reply still listed counts as it was, not as the progress after it.
+  assert.equal(waitsOnUser(need('answer', 'nothing', true)), true);
+  assert.equal(waitsOnUser(need('answer', 'nothing', false)), false);
+});
+
+test('an entry kept on the list keeps whether it asked for something', () => {
+  const agent = { address: 't1', state: 'working', turn: 1, reply: { text: 'Approve it.', at: 4, kind: 'ask' } };
+  const record = { address: 't1', why: 'answer', text: 'Approve it.', question: null, key: 't1@4', turn: 1, at: 4, asks: true };
+  const { needs } = keepShown([], [record], [{ id: 'f', priority: 1, agents: [agent] }]);
+  assert.equal(needs[0].asks, true);
+});
+
+test('after a message sent in focus mode, it stays with that agent until the wait is over, then goes to the highest entry', () => {
+  const focus = focusMode();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }), 'a');
+  focus.write();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }), 'a');
+  assert.equal(focus.show(working('a'), { id: 'b' }), 'a');
+  // A fleet above it that comes to need the user doesn't cut the wait short.
+  assert.equal(focus.show({ id: 'new' }, working('a'), { id: 'b' }), 'a');
+  focus.timeUp();
+  assert.equal(focus.show({ id: 'new' }, working('a'), { id: 'b' }), 'new');
+});
+
+test('an answer that comes while focus mode waits for it keeps focus there after the wait, until the user deals with it', () => {
+  const focus = focusMode();
+  focus.show({ id: 'a' }, { id: 'b' });
+  focus.write();
+  assert.equal(focus.show(working('a'), { id: 'b' }), 'a');
+  assert.equal(focus.show({ id: 'a', turn: 2 }, { id: 'b' }), 'a');
+  focus.timeUp();
+  assert.equal(focus.show({ id: 'a', turn: 2 }, { id: 'b' }), 'a');
+});
+
+test('focus mode waits for exactly what "Needs you" lists: a question, a new answer, a prompt or a failure, not progress', () => {
+  const ends = (fields) => {
+    const fleets = [fleet(1, [judgedLead(2, 'news', fields)])];
+    return awaitingAnswer(needsYou(fleets, new Set(), new Set(), hiding), fleets, 't1') === null;
+  };
+  const reply = (kind, text = 'reply 2') => ({ reply: { text, at: 2, user_at: null, kind } });
+  assert.equal(ends(reply('news')), true);
+  assert.equal(ends(reply('ask', 'Done.\n\nShip it?')), true);
+  assert.equal(ends({ state: 'blocked' }), true);
+  assert.equal(ends({ state: 'error' }), true);
+  assert.equal(ends(reply('nothing')), false);
+  assert.equal(ends(reply('settled')), false);
+  assert.equal(ends(reply('checking')), false);
+  assert.equal(ends({ state: 'working' }), false);
+});
+
+test('moving a fleet that needs the user above the one focus mode waits on for an answer moves focus to it', () => {
+  const fleets = (first, second) => [first, second].map((id, i) => fleet(i + 1, [answered(id, 1, 'Answer 1.')], { id }));
+  const after = fleets('b', 'a');
+  const needs = needsYou(after, new Set(['a@1001']));
+  assert.deepEqual(needs.map((n) => n.agent.address), ['b']);
+  const place = { ...START, current: 'a', shown: 'a' };
+  const awaited = awaitingAnswer(needs, after, 'a');
+  assert.equal(focusEntry(needs, place, null, awaited).need.agent.address, 'a');
+  assert.equal(focusEntry(needs, afterReorder(place, needs, after, ['a', 'b'], awaited), null, awaited).need.agent.address, 'b');
+});
+
+test('focus mode stops waiting for an agent whose fleet closed', () => {
+  assert.equal(awaitingAnswer([], [fleet(1, [lead('t1')])], 't2'), null);
+  assert.equal(awaitingAnswer([], [fleet(1, [lead('t1')])], null), null);
+});
+
+test('the wait for an answer ends on time, but not while the user writes to that agent again or while its answer is still being read', () => {
+  const agent = (state, kind) => ({ agent: { state, reply: { kind } } });
+  assert.equal(waitEnds({ until: 30, writing: false }, agent('working')), 30);
+  assert.equal(waitEnds({ until: 30, writing: false }, agent('done', 'nothing')), 30);
+  assert.equal(waitEnds({ until: 30, writing: true }, agent('working')), null);
+  assert.equal(waitEnds({ until: 30, writing: false }, agent('done', 'checking')), null);
+  // Busy with the message: what was being read is the reply before it.
+  assert.equal(waitEnds({ until: 30, writing: false }, agent('working', 'checking')), 30);
+});
+
+test('an urgent fleet takes over while focus mode waits for an answer, and focus goes back to that agent while the wait lasts', () => {
+  const urgent = () => {
+    const focus = focusMode();
+    focus.show({ id: 'a' }, { id: 'b' }, working('u', { urgent: true }));
+    focus.write();
+    assert.equal(focus.show(working('a'), { id: 'b' }, { id: 'u', urgent: true }), 'u');
+    assert.equal(focus.interrupted(), 'a');
+    return focus;
+  };
+  assert.equal(urgent().show(working('a'), { id: 'b' }), 'a');
+  const late = urgent();
+  late.timeUp();
+  assert.equal(late.show(working('a'), { id: 'b' }), 'b');
+});
+
+test('after a message to an urgent fleet that took over, focus mode waits there too, then goes back to the entry it took over from', () => {
+  const focus = focusMode();
+  focus.show({ id: 'a' }, { id: 'b' }, working('u', { urgent: true }));
+  focus.skip();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, working('u', { urgent: true })), 'b');
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, { id: 'u', urgent: true }), 'u');
+  focus.write();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, working('u', { urgent: true })), 'u');
+  assert.equal(focus.interrupted(), 'b');
+  focus.timeUp();
+  assert.equal(focus.show({ id: 'a' }, { id: 'b' }, working('u', { urgent: true })), 'b');
+});

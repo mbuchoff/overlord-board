@@ -1,0 +1,242 @@
+:root {
+  --bg: var(--background); --panel: var(--card); --fg: var(--foreground); --ob-muted: var(--muted-foreground); --line: var(--border);
+  --warn: var(--warning); --bad: var(--destructive); --ok: var(--success); --ob-accent: var(--info);
+}
+main { max-width: 1280px; margin: 0 auto; padding: 24px 20px 48px; display: grid; gap: 20px; }
+main > * { min-width: 0; }
+header h1 { margin: 0; font-size: 28px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+.badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 6px; background: var(--warn); color: #fff; text-transform: uppercase; letter-spacing: 0.04em; }
+.status { margin: 6px 0 0; color: var(--ob-muted); font-size: 13px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ob-muted); }
+.dot.live { background: var(--ok); }
+.dot.down { background: var(--bad); }
+.lede { margin: 10px 0 0; font-size: 17px; }
+.error { color: var(--bad); font-size: 13px; }
+.tile, .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.tile.alert .big { color: var(--warn); }
+.card h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+table:not([data-slot]) { width: 100%; min-width: 820px; border-collapse: collapse; font-size: 14px; }
+th:not([data-slot]) { text-align: left; font-size: 12px; font-weight: 500; color: var(--ob-muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+td:not([data-slot]) { vertical-align: top; padding: 10px 8px; border-top: 1px solid var(--line); }
+tr.stuck > td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
+tr.snoozed td { color: var(--ob-muted); }
+.num { width: 3.2em; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--ob-muted); }
+.fleet { min-width: 170px; }
+.sub { display: block; color: var(--ob-muted); font-size: 12px; margin-top: 2px; }
+.folder { overflow-wrap: anywhere; }
+/* In a narrow window, an agent's kind wraps under its address. */
+.who code { white-space: nowrap; }
+code { font-size: 12px; }
+.pill.working { color: var(--ok); border-color: var(--ok); }
+.pill.blocked, .pill.error { color: var(--bad); border-color: var(--bad); }
+.pill.unseen { color: var(--ob-accent); border-color: var(--ob-accent); }
+.pill.snooze { color: var(--ob-muted); border-style: dashed; }
+.latest { min-width: 220px; overflow-wrap: anywhere; }
+.latest .text { line-height: 1.4; }
+.md p, .md li { white-space: pre-line; }
+.md p, .md ul, .md ol, .md pre, .md blockquote { margin: 0 0 0.6em; }
+.md ul, .md ol { padding-left: 1.4em; }
+.md ul { list-style: disc; }
+/* A picture the markdown shows: as wide as the text at most, framed so a screenshot's edge shows. */
+.md img { max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; }
+.md ol { list-style: decimal; }
+.md strong { font-weight: 600; }
+.md em { font-style: italic; }
+.md li + li { margin-top: 2px; }
+.md h1, .md h2, .md h3, .md h4 { font-size: 14px; font-weight: 600; margin: 0.4em 0; }
+.md code { font-size: 12px; background: color-mix(in srgb, var(--fg) 8%, transparent); padding: 0 4px; border-radius: 4px; }
+.md pre { overflow-x: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.md pre code { background: none; padding: 0; }
+.md blockquote { border-left: 3px solid var(--line); padding-left: 10px; color: var(--ob-muted); }
+.md a { color: var(--ob-accent); }
+.md hr { border: 0; border-top: 1px solid var(--line); }
+.latest .text > :last-child { margin-bottom: 0; }
+.latest .text.clamped { max-height: 5.6em; overflow: hidden; }
+/* Faded only when the clamp hides some of it. */
+.latest .text.clamped.cut { mask-image: linear-gradient(to bottom, #000 60%, transparent); }
+table.msg-table { width: 100%; min-width: 0; margin: 0 0 0.6em; font-size: 13px; line-height: 1.35; }
+.msg-table th, .msg-table td { padding: 4px 6px; border: 1px solid var(--line); vertical-align: top; overflow-wrap: break-word; }
+.msg-table th { color: var(--fg); font-size: 12px; font-weight: 600; }
+.latest .more { background: none; border: 0; padding: 0; margin-top: 4px; margin-right: 12px; color: var(--ob-accent); font: inherit; font-size: 12px; cursor: pointer; }
+.none { color: var(--ob-muted); font-style: italic; }
+.act { display: inline-block; margin-top: 6px; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 1px 8px; color: var(--ob-accent); font: inherit; font-size: 12px; cursor: pointer; }
+.act:hover { border-color: var(--ob-accent); }
+.sent { margin: 0; padding: 0; list-style: none; font-size: 13px; display: grid; gap: 2px; }
+.sent .sub { display: inline; }
+details summary { cursor: pointer; color: var(--ob-muted); font-size: 13px; }
+details p { color: var(--ob-muted); font-size: 13px; max-width: 75ch; }
+.filters { display: flex; gap: 14px; flex-wrap: wrap; }
+.filter { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ob-muted); cursor: pointer; user-select: none; }
+.filter input { margin: 0; accent-color: var(--ob-accent); }
+.chip { font: inherit; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); cursor: pointer; }
+.chip .count { color: var(--ob-muted); font-variant-numeric: tabular-nums; }
+.chip.empty { color: var(--ob-muted); }
+.chip.on { border-color: var(--ob-accent); background: var(--ob-accent); color: #fff; }
+.chip.on .count { color: #fff; opacity: 0.85; }
+.chip.clear { border-style: dashed; color: var(--ob-accent); }
+.controls { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+
+/* Rows: each fleet is a group of rows; collapsed ones take one line. */
+tbody.openable { cursor: pointer; }
+/* A fleet's arrow and name stay together; only its snooze label wraps. */
+.name-text { color: inherit; text-decoration: none; }
+.name-text:hover { text-decoration: underline; }
+.toggle { background: none; border: 0; padding: 0 2px; color: var(--ob-muted); font-size: 12px; cursor: pointer; width: 1.2em; flex: none; }
+tr.compact > td { padding-top: 5px; padding-bottom: 5px; }
+tr.compact .who .sub, tr.compact .state .sub { display: inline; margin-left: 6px; }
+tr.compact .fleet-name { white-space: nowrap; }
+tr.compact .fleet-name .name-text { overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+tr.compact .fleet-name .pill { margin-top: 0; }
+td.latest.compact { max-width: 0; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ob-muted); }
+
+/* Dragging a fleet to a new priority. */
+.grip { display: inline-block; cursor: grab; color: var(--ob-muted); margin-right: 4px; padding: 0 2px; user-select: none; touch-action: none; }
+.grip:hover { color: var(--fg); }
+table.dragging .grip { cursor: grabbing; }
+tbody.moving > tr > td { opacity: 0.45; }
+tbody.drop-before > tr:first-child > td { box-shadow: inset 0 3px 0 var(--ob-accent); }
+tbody.drop-after > tr:last-child > td { box-shadow: inset 0 -3px 0 var(--ob-accent); }
+
+/* One fleet's page. */
+.fleet-view-head h1 { margin: 6px 0 0; font-size: 26px; font-weight: 600; }
+.fleet-view-head h1 .prio { color: var(--ob-muted); font-weight: 400; }
+.fleet-view-head .status a { color: var(--ob-accent); }
+.back { color: var(--ob-accent); text-decoration: none; font-size: 13px; }
+.fleet-actions { display: flex; gap: 14px; align-items: center; margin-top: 10px; }
+.fleet-actions .act { margin-top: 0; }
+.fleet-actions select { font: inherit; font-size: 13px; padding: 1px 4px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
+.lead { display: grid; gap: 10px; }
+/* A screen's long lines scroll inside it instead of widening the card. */
+.lead > * { min-width: 0; }
+.latest.full { min-width: 0; }
+.screen-head .act { margin-top: 0; }
+.screen pre { margin: 6px 0 0; max-height: 480px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.35; white-space: pre; }
+table.workers { min-width: 600px; }
+tr.compact > td.state, tr.compact > td.who { white-space: nowrap; }
+
+/* A fleet's agents as a tree. */
+.tree { font-size: 13px; }
+.tree-root .sub { display: inline; font-weight: 400; margin-left: 6px; }
+.tree ul { list-style: none; margin: 0; padding-left: 18px; border-left: 1px solid var(--line); margin-left: 6px; }
+.tree li { position: relative; margin: 2px 0; }
+.tree li::before { content: ''; position: absolute; left: -18px; top: 14px; width: 14px; border-top: 1px solid var(--line); }
+.node { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; width: 100%; text-align: left; font: inherit; font-size: 13px; color: var(--fg); background: none; border: 1px solid transparent; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+.node:hover { border-color: var(--line); }
+.node.selected { border-color: var(--ob-accent); background: color-mix(in srgb, var(--ob-accent) 6%, transparent); }
+.node .pill { margin: 0; }
+.node .sub { display: inline; margin: 0; }
+
+/* Copy buttons on code. */
+.code-block { position: relative; margin: 0 0 0.6em; }
+.md .code-block pre { margin: 0; padding-right: 116px; }
+.copy { font: inherit; font-size: 11px; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ob-muted); cursor: pointer; }
+.copy:hover { color: var(--ob-accent); border-color: var(--ob-accent); }
+.code-block .code-buttons { position: absolute; top: 6px; right: 6px; display: inline-flex; align-items: center; gap: 8px; }
+
+/* In a narrower window, a collapsed row wraps instead of running past the card. */
+@media (max-width: 1279px) {
+  tr.compact > td.state, tr.compact > td.who { white-space: normal; }
+  tr.compact .fleet-name { flex-wrap: wrap; }
+}
+
+/* Closing a fleet: an × at the top right of its row and of its view. */
+.x { background: none; border: 1px solid transparent; border-radius: 6px; color: var(--ob-muted); font: inherit; font-size: 18px; line-height: 1; padding: 0 6px 2px; cursor: pointer; }
+.x:hover { color: var(--bad); border-color: var(--line); }
+td.close-cell { width: 1px; padding-left: 0; padding-right: 4px; text-align: right; }
+tr.compact > td.close-cell { padding-top: 2px; padding-bottom: 2px; }
+.fleet-view-head { position: relative; }
+.fleet-view-head > .x { position: absolute; top: 0; right: 0; font-size: 22px; }
+
+/* "Needs you": the fleets waiting on the user, and agents' open questions. */
+.needs .card-head .sub { margin: 0; }
+.need-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.need { padding: 10px 0; border-top: 1px solid var(--line); display: grid; gap: 6px; min-width: 0; }
+.need:first-child { border-top: 0; padding-top: 2px; }
+.need-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.need-head .pill { margin: 0; }
+.need-fleet { color: var(--fg); font-weight: 600; text-decoration: none; }
+.need-fleet:hover { text-decoration: underline; }
+.need-fleet .prio { color: var(--ob-muted); font-weight: 400; }
+.need-head .sub { display: inline; margin: 0; }
+.need-actions { margin-left: auto; display: inline-flex; gap: 8px; align-items: baseline; }
+.need-actions .act { margin-top: 0; text-decoration: none; }
+.need .latest { min-width: 0; }
+.question { border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 7%, transparent); border-radius: 8px; padding: 6px 10px; margin-bottom: 8px; display: grid; gap: 4px; }
+.question-head .pill, .question-head .act { margin: 0; }
+td.latest.compact .pill { margin: 0 4px 0 0; }
+
+/* Files the agents linked. */
+.pill.files { text-decoration: none; color: var(--ob-muted); margin: 0 0 0 4px; }
+.pill.files:hover { color: var(--ob-accent); border-color: var(--ob-accent); }
+.file-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; font-size: 14px; }
+.file-list a { color: var(--ob-accent); }
+.file-list .sub { display: inline; margin-left: 8px; }
+.file-body { min-width: 0; }
+.file-text { margin: 0; overflow: auto; max-height: 75vh; font-size: 12px; line-height: 1.4; }
+/* The lines a link to lines of a file points at: across a text file's width,
+   or the blocks of a markdown file they're in. */
+.file-text .file-line { display: inline-block; min-width: 100%; min-height: 1lh; vertical-align: top; color: inherit; }
+.file-text .file-line, .file-body [data-line-mark]:not(pre) { background: color-mix(in srgb, var(--warn) 24%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
+.file-body pre[data-line-mark] { box-shadow: inset 3px 0 0 var(--warn), 0 0 0 2px color-mix(in srgb, var(--warn) 60%, transparent); }
+.file-body [data-line-mark]:is(p, h1, h2, h3, h4, h5, h6, blockquote) { margin-inline: -8px; padding-inline: 8px; }
+.file-image { max-width: 100%; height: auto; display: block; }
+.fleet-actions .act { text-decoration: none; }
+
+/* Suspended fleets, and the choice to suspend when snoozing. */
+.suspended-actions .error { flex-basis: 100%; margin: 4px 0 0; }
+.pill.suspended { color: var(--ob-muted); border-style: dashed; }
+.suspend-choice .sub { display: block; max-width: 46ch; }
+.suspend-choice.off { opacity: 0.6; cursor: default; }
+
+/* The message column takes the width the others leave, and no more: a long
+   line in a code block scrolls inside it instead of widening the table. */
+table.fleets td.latest:not(.compact) { width: 100%; max-width: 0; }
+
+/* The bar on every page, and the box to ask the overlord. */
+.ask-panel { box-sizing: border-box; position: absolute; left: max(20px, calc((100vw - 1280px) / 2 + 20px)); top: calc(100% + 6px); width: min(640px, calc(100vw - 40px)); max-height: min(70vh, 640px); overflow: auto; display: grid; gap: 12px; padding: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgb(0 0 0 / 0.25); }
+.ask-panel > * { min-width: 0; }
+/* The overlord's panel takes the window's height below the top bar, so its
+   latest message usually shows whole; a longer one scrolls by itself, with
+   the message box always in view under it. */
+.ask-panel.ask-me { display: flex; flex-direction: column; overflow: hidden; max-height: calc(100vh - var(--topbar-h, 56px) - 16px); }
+.ask-me > .ask-latest { min-height: 0; overflow: auto; }
+.ask-me > :not(.ask-latest) { flex-shrink: 0; }
+.ask-state { margin-bottom: 6px; }
+
+.act:disabled { opacity: 0.4; cursor: default; }
+
+/* The bar's spinner while the page waits on the board, and a background failure. */
+
+/* A fleet's row, picked from "Needs you": marked for a moment. */
+tbody.fleet-group.flash td { animation: row-flash 1.8s ease-out; }
+@keyframes row-flash { from { background: color-mix(in srgb, var(--ob-accent) 28%, transparent); } to { background: transparent; } }
+
+/* A new version waiting: reload when it suits the user. */
+
+/* "+ New task" in the top bar, and its form. */
+.kinds button.on { background: var(--ob-accent); border-color: var(--ob-accent); color: #fff; }
+.task-plan { margin: 0; min-height: 1.4em; }
+.task-plan code { overflow-wrap: anywhere; }
+
+/* "Needs you" folds: the section to its count, each entry to one line. */
+.needs h2 .fold-head { font: inherit; background: none; border: none; color: inherit; padding: 0; cursor: pointer; }
+.needs h2 .fold-head:hover { color: var(--ob-accent); }
+.needs .chev, .need .fold { color: var(--ob-muted); }
+.need-summary { font-size: 13px; color: var(--warn); margin-right: auto; }
+.needs.folded .card-head { margin-bottom: 0; }
+.need .fold { font: inherit; font-size: 12px; background: none; border: none; padding: 0 2px; cursor: pointer; width: 1.2em; }
+.need.folded { padding: 6px 0; gap: 2px; }
+.need-line { display: block; width: 100%; min-width: 0; box-sizing: border-box; text-align: left; background: none; border: none; padding: 0 0 0 calc(1.2em + 10px); font: inherit; font-size: 14px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.need-line:hover { color: var(--ob-accent); }
+
+/* Scrolled to from the top bar: clear of the bar. */
+section.needs { scroll-margin-top: 64px; }
+
+/* "Needs you" drops down from its count, on the right of the top bar. */
+.ask-panel.needs-panel { left: auto; right: max(20px, calc((100vw - 1280px) / 2 + 20px)); width: min(900px, calc(100vw - 40px)); max-height: min(80vh, 900px); }
+.needs-panel .card-head { margin-bottom: 4px; }
+.needs-panel .card-head h2 { font-size: 16px; }
+
+/* A question under the reply that explains it, set off so it's easy to find. */
+.need .latest.need-question { margin-top: 6px; padding: 6px 10px; border-left: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); border-radius: 4px; }
+.need .latest.need-question .text { font-weight: 600; }
