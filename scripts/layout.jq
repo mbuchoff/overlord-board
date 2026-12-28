@@ -83,8 +83,8 @@ def row($t; $facts; $now_ms):
                     else (($now_ms - ($f.status_ms // $f.created_ms)) / 60000 | floor) end),
       # herdr-app sets herdr.seen to the turn the user last looked at; a tab
       # never opened has no label yet. An agent the overlord reopened on its
-      # conversation starts again at turn 0: overlord.unseen keeps the answer
-      # the user hadn't seen as new until they look (herdr.seen appears).
+      # conversation starts again at turn 0: overlord.unseen marks it new
+      # until they look (herdr.seen appears). Waking at turn 0 uses it too.
       unseen: (if $f == null then false
                else (($f.turn // 0) > ($f.labels["herdr.seen"] // "0" | tonumber))
                     or ($f.labels["overlord.unseen"] != null and $f.labels["herdr.seen"] == null) end),
@@ -96,6 +96,7 @@ def row($t; $facts; $now_ms):
       turn: ($f.turn // 0),
       # The turn at which the overlord woke this agent's fleet from a snooze.
       woke_turn: ($f.labels["overlord.woke"] // null | if . == null then null else tonumber end),
+      wake_id: ($f.labels["overlord.wake_id"] // null),
       # The user marked this agent's fleet urgent.
       urgent: ($f.labels["overlord.urgent"] != null)
     };

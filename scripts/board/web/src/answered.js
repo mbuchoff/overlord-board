@@ -8,7 +8,7 @@ const KEEP = 200;
 // After a "Got it", the entry below moves up into its place. Clicks on
 // "Got it" this soon after are ignored, so the second click of a double-click
 // doesn't mark the entry that moved up.
-const GUARD_MS = 500;
+export const GOT_IT_GUARD_MS = 500;
 
 export function clickGuard(ms) {
   let until = -Infinity;
@@ -37,7 +37,7 @@ function load() {
 // sent from the list deals with it, and a reply that fails brings it back.
 export function useAnswered() {
   const [answered, setAnswered] = useState(load);
-  const allow = useRef(clickGuard(GUARD_MS));
+  const allow = useRef(clickGuard(GOT_IT_GUARD_MS));
   const change = useCallback((key, dealt) => setAnswered((old) => {
     const next = new Set(old);
     if (dealt) next.add(key);

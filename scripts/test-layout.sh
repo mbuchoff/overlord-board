@@ -96,7 +96,7 @@ fact() { # fact <address> <parent|-> <app|-> <state> <cwd> [turn seen|none]
 ws=/repos/garden-100-thing
 facts="$(jq -sc '.' <<EOF
 $(fact t0 - claude-code working /repos/overlord)
-$(fact t1 - claude-code done /repos/alpha 5 5 | jq -c '.labels["overlord.woke"] = "5"')
+$(fact t1 - claude-code done /repos/alpha 5 5 | jq -c '.labels += {"overlord.woke":"5","overlord.wake_id":"studio-morning"}')
 $(fact t2 - claude-code working $ws 9 7 | jq -c '.status.msg = "Running the tests"')
 $(fact t3 t2 codex working $ws)
 $(fact t6 t3 codex working $ws)
@@ -113,8 +113,8 @@ roster() { lib 'roster("main"; "t0"; $facts; $now)' --argjson facts "$facts" --a
 check "the overlord's own fleet is marked as the overlord's and led by the overlord, and no other fleet is" \
   "$(roster | jq -c '[.tabs[0].overlord, [.tabs[0].agents[].address], ([.tabs[1:][].overlord] | unique)]')" '[true,["t0"],[false]]'
 
-check "an agent woken from a snooze carries the turn it was woken at" \
-  "$(roster | jq -c '[.tabs[1].agents[0].woke_turn, .tabs[2].agents[0].woke_turn]')" '[5,null]'
+check "the roster reports the snooze wake ID and the lead’s turn number when it woke" \
+  "$(roster | jq -c '[.tabs[1,2].agents[0] | [.woke_turn, .wake_id]]')" '[[5,"studio-morning"],[null,null]]'
 
 # The user marked bravo urgent: t2, its lead, has the label.
 urgent_facts="$(jq -c 'map(if .address == "t2" then .labels["overlord.urgent"] = "1" else . end)' <<<"$facts")"

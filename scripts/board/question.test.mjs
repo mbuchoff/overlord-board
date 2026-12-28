@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spinnerOf } from './web/src/working.js';
+import { focusCompletion, focusRound, followIdle, idleAfterAnswer } from './web/src/question.js';
 import { leftOut, sinceCleared, withoutProgress, addedRecord, afterDealt, afterReorder, reopened, afterShowing, afterSkip, awaitingAnswer, canMarkUnneeded, firstLine, focusEntry, focusOn, START, keepShown, needsYou, openQuestion, questionKey, removable, repliedKey, stayingWith, waitEnds, waitingKey, waitsOnUser, withoutQuestion } from './web/src/question.js';
 
 test('a reply that ends with a question in its own paragraph leaves that question open', () => {
@@ -16,6 +18,235 @@ test('a reply that asks something earlier but ends with a statement leaves no qu
 // Agents as the board sends them. A finished reply is { text, at }.
 const lead = (address, fields = {}) => ({ address, app: 'claude-code', state: 'done', unseen: false, reply: null, ...fields });
 const fleet = (priority, agents, fields = {}) => ({ id: `tb${priority}`, priority, name: `fleet ${priority}`, snooze: null, agents, ...fields });
+
+test('Focus cycles through "Needs you" before showing one card per idle fleet for the lead that replied last', () => {
+  const fleets = [
+    fleet(1, [lead('clay', { reply: { at: 1 } }), lead('glaze', { app: 'codex', reply: { at: 2 } })], { urgent: true }),
+    fleet(2, [lead('rim-note', { unseen: true })]),
+    fleet(3, [lead('potter')], { standing: { state: 'potter', line: 'Waiting for the kiln slot' } }),
+    fleet(4, [lead('added')]),
+    fleet(5, [lead('prompt')], { worker_rows: [lead('helper-prompt', { state: 'blocked' })] }),
+  ];
+  const live = needsYou(fleets);
+  const { needs } = keepShown(live, [addedRecord(fleets[3].agents[0], 1)], fleets);
+  const round = focusRound(needs, fleets);
+  assert.deepEqual(round.map(({ agent, why }) => [agent.address, why]), [
+    ['rim-note', 'answer'], ['added', 'added'], ['helper-prompt', 'blocked'], ['glaze', 'idle'], ['potter', 'idle'],
+  ]);
+  assert.deepEqual(needs.map(({ agent }) => agent.address), ['rim-note', 'added', 'helper-prompt']);
+  assert.equal(spinnerOf(fleets[0], new Set(), fleets), null);
+  assert.equal(focusEntry(round, START).need.agent.address, 'rim-note');
+  assert.deepEqual(skipAll(round, 5), ['rim-note', 'added', 'helper-prompt', 'glaze', 'potter', 'rim-note']);
+});
+
+test('Focus omits idle cards for fleets that are busy, snoozed, suspended, have a job due to run, or have no Claude or Codex lead', () => {
+  const fleets = [
+    fleet(0, [lead('overlord')], { overlord: true }),
+    fleet(1, [lead('covered-clay')], { snooze: { until: null } }),
+    fleet(2, [lead('suspended')], { suspended: {} }),
+    fleet(3, [lead('shell', { app: 'bash' })]),
+    fleet(4, [lead('working', { state: 'working' })]),
+    fleet(5, [lead('waiting')], { worker_rows: [lead('worker', { state: 'working' })] }),
+    fleet(6, [lead('wheel')], { standing: { state: 'waiting', by: 'firing-watch' }, worker_rows: [lead('firing-watch', { state: 'live' })] }),
+    fleet(7, [lead('scheduled')]),
+    fleet(8, [lead('paused-inventory')]),
+    fleet(9, [lead('sample-request'), lead('handles')]),
+    fleet(10, [lead('checking', { unseen: true, reply: { kind: 'checking' } })]),
+    fleet(11, [lead('completed-inventory')]),
+  ];
+  const jobs = [
+    { state: 'on', next: 1, chat: { address: 'scheduled' } },
+    { state: 'paused', next: 1, chat: { address: 'paused-inventory' } },
+    { state: 'on', next: null, chat: { address: 'completed-inventory' } },
+  ];
+  const replied = new Set([repliedKey(fleets[9].agents[0])]);
+  assert.deepEqual(focusRound([], fleets, replied, jobs).map((n) => n.agent.address), ['paused-inventory', 'completed-inventory']);
+});
+
+test('Pressing Got it shows the same fleet’s idle card when its workers are done and the next fleet’s card when a worker is still busy', () => {
+  const fleets = [
+    fleet(1, [
+      lead('clay', { unseen: true, reply: { text: 'The clay tiles are numbered.', at: 1 } }),
+      lead('glaze', { reply: { text: 'The sponge tray is dry.', at: 2 } }),
+    ]),
+    fleet(2, [lead('next', { unseen: true })]),
+  ];
+  const answered = new Set([questionKey(fleets[0].agents[0])]);
+  const before = needsYou(fleets)[0];
+  const round = focusRound(needsYou(fleets, answered), fleets);
+  const place = { ...START, current: 'clay', shown: 'clay' };
+  const sameFleet = focusEntry(round, followIdle(place, [before], round)).need;
+  assert.deepEqual([sameFleet.fleet.id, sameFleet.agent.address, sameFleet.why], [fleets[0].id, 'glaze', 'idle']);
+  const busy = [{ ...fleets[0], worker_rows: [lead('wheel', { state: 'working' })] }, fleets[1]];
+  const next = focusRound(needsYou(busy, answered), busy);
+  assert.equal(focusEntry(next, followIdle(place, [before], next)).need.agent.address, 'next');
+});
+
+test('Pressing Skip for now on an urgent fleet’s idle card returns to the fleet it interrupted', () => {
+  const regular = fleet(1, [lead('bowls', { unseen: true })]);
+  const agent = lead('kiln', { unseen: true });
+  const urgent = fleet(2, [agent], { urgent: true });
+  const fleets = [regular, urgent];
+  const original = { ...START, current: 'bowls', shown: 'bowls' };
+  const { need, interrupted } = focusEntry(needsYou(fleets), original);
+  assert.equal(need.agent.address, 'kiln');
+  const round = focusRound(needsYou(fleets, new Set([questionKey(agent)])), fleets);
+  const place = afterShowing(original, need, interrupted);
+  const current = focusEntry(round, followIdle(place, [need, interrupted], round));
+  assert.deepEqual([current.need.why, current.interrupted.agent.address], ['idle', 'bowls']);
+  assert.equal(focusEntry(round, afterSkip(place, current.need, current.interrupted)).need.agent.address, 'bowls');
+});
+
+test('Pressing Got it keeps the pinned lead selected on its fleet’s idle card even when another lead replied later', () => {
+  const first = lead('rims', { unseen: true, reply: { text: 'I measured the bowl rims.', at: 1 } });
+  const last = lead('handles', { reply: { text: 'The handles are on the drying rack.', at: 2 } });
+  const fleets = [fleet(1, [first, last])];
+  const before = needsYou(fleets)[0];
+  const round = focusRound(needsYou(fleets, new Set([questionKey(first)])), fleets);
+  const place = { ...START, current: 'rims', shown: 'rims' };
+  const pinned = stayingWith(round, fleets, 'rims');
+  const next = followIdle(place, [before], round, pinned);
+  const { need, interrupted } = focusEntry(round, next, pinned);
+  assert.equal(need.why, 'idle');
+  assert.equal(need.agent, first);
+  assert.equal(afterShowing(next, need, interrupted), place);
+});
+
+test('Pressing Skip for now on another fleet’s idle card goes to the next answer while the urgent fleet stays skipped', () => {
+  const fleets = [
+    fleet(1, [lead('next', { unseen: true })]),
+    fleet(2, [lead('labels')]),
+    fleet(3, [lead('kiln', { unseen: true })], { urgent: true }),
+  ];
+  const needs = needsYou(fleets);
+  const round = focusRound(needs, fleets);
+  const idle = round.find((need) => need.why === 'idle');
+  const skipped = afterSkip(START, round[0], null);
+  const here = afterShowing(skipped, idle, null);
+  assert.equal(focusEntry(round, afterSkip(here, idle, null)).need.agent.address, 'next');
+});
+
+test('Focus leaves an acknowledged card in its queue until the reply wait for another lead in that fleet ends', () => {
+  const first = lead('clay', { unseen: true, reply: { text: 'The clay tiles are numbered.', at: 1 } });
+  const last = lead('glaze', { reply: { text: 'The glaze samples are labelled.', at: 2 } });
+  const fleets = [fleet(1, [first, last])];
+  const before = needsYou(fleets);
+  const round = focusRound(needsYou(fleets, new Set([questionKey(first)])), fleets);
+  assert.equal(round[0].agent.address, 'glaze');
+  const idle = focusCompletion(before, round, round, new Map());
+  const waiting = awaitingAnswer([], fleets, 'glaze');
+  const afterSend = focusCompletion(round, [], [waiting], idle.finishing);
+  assert.deepEqual(afterSend.left, []);
+  assert.deepEqual(focusCompletion([waiting], [], [], afterSend.finishing).left, ['clay']);
+});
+
+test('If a message from an idle card fails to send, the same fleet’s acknowledged answer stays off "Needs you"', () => {
+  const agent = lead('drying-rack', { unseen: true, reply: { text: 'The storage shelf has three slots.', at: 4 } });
+  const fleets = [fleet(1, [agent])];
+  const answered = new Set([questionKey(agent)]);
+  const [idle] = focusRound(needsYou(fleets, answered), fleets);
+  answered.add(idle.key);
+  answered.delete(idle.key);
+  assert.deepEqual(needsYou(fleets, answered), []);
+});
+
+test('Focus switches from waiting for a reply to the fleet’s idle card once the new reply is classified as progress and the fleet is idle', () => {
+  const look = (at, kind, state = 'done') => {
+    const fleets = [fleet(1, [lead('clay', { state, reply: { at, kind, text: 'The kiln is still warming up.' } })])];
+    const round = focusRound([], fleets);
+    const awaited = awaitingAnswer(round, fleets, 'clay');
+    assert.equal(awaited.why, 'sent');
+    return idleAfterAnswer(round, awaited, 5);
+  };
+  assert.equal(look(5, 'nothing'), null);
+  assert.equal(look(6, 'checking'), null);
+  assert.equal(look(6, 'nothing', 'working'), null);
+  assert.equal(look(6, 'nothing').why, 'idle');
+});
+
+test('Raising another idle fleet’s priority leaves the current answer selected in Focus', () => {
+  const before = [fleet(1, [lead('rim-note', { unseen: true })], { id: 'a' }), fleet(2, [lead('drying-rack')], { id: 'b' })];
+  const [a, b] = before;
+  const fleets = [{ ...b, priority: 1 }, { ...a, priority: 2 }];
+  const round = focusRound(needsYou(fleets), fleets);
+  const place = { ...START, current: 'rim-note', shown: 'rim-note' };
+  assert.equal(focusEntry(round, afterReorder(place, round, fleets, ['a', 'b'])).need.agent.address, 'rim-note');
+});
+
+test('A new answer replaces the idle card for the fleet already selected in Focus', () => {
+  const a = fleet(1, [lead('rim-note', { unseen: true })]);
+  const b = fleet(2, [lead('drying-rack')]);
+  const before = focusRound(needsYou([a, b]), [a, b]);
+  const here = { ...START, current: 'drying-rack', shown: 'drying-rack' };
+  assert.equal(focusEntry(before, here).need.why, 'idle');
+  const answered = [a, { ...b, agents: [lead('drying-rack', { unseen: true })] }];
+  const next = focusRound(needsYou(answered), answered);
+  assert.equal(focusEntry(next, here).need.agent.address, 'drying-rack');
+  assert.equal(focusEntry(next, here).need.why, 'answer');
+});
+
+test('Snoozing a fleet removes its card from Focus if the user pinned it or is waiting for a reply', () => {
+  const fleets = [fleet(1, [lead('covered-clay')], { snooze: { until: null } })];
+  assert.equal(stayingWith([], fleets, 'covered-clay'), null);
+  assert.equal(awaitingAnswer([], fleets, 'covered-clay'), null);
+});
+
+test('When a fleet wakes repeatedly, the same reply returns to "Needs you" each time and Got it clears it', () => {
+  const agent = lead('tile-rack', { turn: 1, reply: { text: 'The display stands are packed.', at: 1, kind: 'nothing' } });
+  const dismissed = new Set([questionKey(agent)]);
+  const snoozed = [fleet(1, [agent], { snooze: { until: null } })];
+  assert.deepEqual(needsYou(snoozed, dismissed), []);
+  for (const wake_id of ['rack-morning', 'rack-afternoon']) {
+    const woken = { ...agent, wake_id, woke_turn: 1, snooze_ended: true, unseen: true };
+    const fleets = [fleet(1, [woken])];
+    const options = { hideNeedless: true };
+    const { needs, shown } = keepShown(needsYou(fleets, dismissed, new Set(), options), [], fleets, dismissed, options);
+    assert.deepEqual(needs.map((n) => [n.why, n.text]), [['answer', 'The display stands are packed.']]);
+    dismissed.add(needs[0].key);
+    assert.deepEqual(keepShown(needsYou(fleets, dismissed), shown, fleets, dismissed).needs, []);
+    const seen = [fleet(1, [{ ...woken, snooze_ended: false, unseen: false }])];
+    assert.deepEqual(keepShown(needsYou(seen, dismissed), shown, seen, dismissed).needs, []);
+  }
+});
+
+test('Changing a lead’s effort after its fleet wakes leaves the reply in "Needs you" until Got it', () => {
+  for (const kind of ['news', 'nothing']) {
+    const reply = { text: 'The firing chart is ready.', at: 1, kind };
+    const agent = lead('chart', { turn: 1, reply });
+    const dismissed = new Set([questionKey(agent)]);
+    const wake = { wake_id: 'chart-wake', woke_turn: 1 };
+    const woken = [fleet(1, [{ ...agent, ...wake, snooze_ended: true, unseen: true }])];
+    const options = { hideNeedless: true };
+    const { shown } = keepShown(needsYou(woken, dismissed, new Set(), options), [], woken, dismissed, options);
+    const adjusted = [fleet(1, [{ ...agent, ...wake, turn: 2 }])];
+    const { needs } = keepShown(needsYou(adjusted, dismissed, new Set(), options), shown, adjusted, dismissed, options);
+    assert.deepEqual(needs.map(({ text }) => text), [reply.text], kind);
+    dismissed.add(needs[0].key);
+    assert.deepEqual(keepShown(needsYou(adjusted, dismissed), shown, adjusted, dismissed).needs, []);
+  }
+});
+
+test('Replying to a question that returned after a snooze clears it from "Needs you" until the lead answers again', () => {
+  const reply = { text: 'The slip is mixed.\n\nWhich mold should I fill?', at: 1, kind: 'ask' };
+  const agent = lead('molds', { turn: 1, reply, wake_id: 'mold-wake', woke_turn: 1 });
+  const woken = [fleet(1, [{ ...agent, snooze_ended: true, unseen: true }])];
+  const { needs, shown } = keepShown(needsYou(woken), [], woken);
+  const replied = new Set([needs[0].key]);
+  const ended = [fleet(1, [{ ...agent, turn: 2 }])];
+  assert.deepEqual(keepShown(needsYou(ended, replied), shown, ended, replied).needs, []);
+  const answered = [fleet(1, [{ ...agent, turn: 3, unseen: true, reply: { at: 3, text: 'The shallow mold held two cups.' } }])];
+  assert.deepEqual(needsYou(answered, replied).map(({ text }) => text), ['The shallow mold held two cups.']);
+});
+
+test('When a busy fleet wakes, its next answer appears in "Needs you" when the lead finishes the turn', () => {
+  const agent = lead('shelves', { turn: 1, reply: { text: 'The rack holds eight plates.', at: 1 } });
+  const dismissed = new Set([questionKey(agent)]);
+  const awake = { ...agent, wake_id: 'shelf-wake', woke_turn: 1, unseen: true };
+  const working = [fleet(1, [{ ...awake, state: 'working', snooze_ended: true }])];
+  assert.deepEqual(needsYou(working, dismissed), []);
+  const stopped = [fleet(1, [{ ...awake, turn: 2, reply: { text: 'The repaired shelf holds twelve plates.', at: 2 } }])];
+  assert.deepEqual(needsYou(stopped, dismissed).map(({ text }) => text), ['The repaired shelf holds twelve plates.']);
+});
 
 test('"Needs you" lists, highest priority first, a blocked or failed agent, an open question with the whole reply it ends, and an answer the user hasn\'t read', () => {
   const fleets = [
@@ -348,27 +579,62 @@ const focusMode = (pinned = null) => {
   let listed = [];
   let now = null;
   let awaited = null;
+  let open = [];
+  let finishing = new Map();
+  let round = [];
   const dealt = new Set();
+  const replied = new Set();
   return {
     show(...states) {
       const fleets = states.map(({ id, urgent = false, turn = 1, state = 'done' }, i) => fleet(i + 1, [answered(id, turn, `Answer ${turn}.`, { state })], { id, urgent }));
-      const { needs, shown } = keepShown(needsYou(fleets, dealt), listed, fleets, dealt);
+      const { needs, shown } = keepShown(needsYou(fleets, dealt, replied), listed, fleets, dealt);
       listed = shown;
-      now = focusEntry(needs, place, stayingWith(needs, fleets, pinned), awaitingAnswer(needs, fleets, awaited));
-      place = afterShowing(place, now.need, now.interrupted);
-      return now.need.agent.address;
+      round = focusRound(needs, fleets, replied);
+      const pin = stayingWith(round, fleets, pinned);
+      const pending = awaitingAnswer(round, fleets, awaited);
+      const next = followIdle(place, open, round, pin, pending);
+      const { need, interrupted } = focusEntry(round, next, pin, pending);
+      const here = [need, interrupted].filter(Boolean);
+      const completion = focusCompletion(open, round, here, finishing);
+      finishing = completion.finishing;
+      place = completion.left.length
+        ? afterDealt(next, completion.left, round, pin, pending)
+        : afterShowing(next, need, interrupted);
+      now = focusEntry(round, place, pin, pending);
+      open = [now.need, now.interrupted].filter(Boolean);
+      return now.need?.agent.address;
     },
     // The user writes to the agent shown, and focus waits for its answer.
     write() {
       dealt.add(now.need.key);
-      awaited = now.need.agent.address;
+      replied.add(repliedKey(now.need.agent));
+      if (pinned !== now.need.agent.address) awaited = now.need.agent.address;
+    },
+    gotIt() {
+      dealt.add(now.need.key);
+    },
+    stayHere() {
+      pinned = now.need.agent.address;
+      awaited = null;
+    },
+    unpin() {
+      pinned = null;
     },
     timeUp() {
       awaited = null;
     },
     interrupted: () => now.interrupted?.agent.address ?? null,
+    reason: () => now.need?.why,
     skip() {
-      place = afterSkip(place, now.need, now.interrupted);
+      const { need, interrupted } = now;
+      const idle = round.find((n) => n.why === 'idle' && n.fleet.id === need.fleet.id);
+      if (need.why === 'sent') {
+        awaited = null;
+        if (idle) place = afterSkip(place, idle, interrupted);
+        return;
+      }
+      if (!interrupted) pinned = null;
+      place = afterSkip(place, need.why === 'idle' ? idle ?? need : need, interrupted);
     },
     // The user deals with the entry shown, which leaves these states.
     finish(...states) {
@@ -382,6 +648,68 @@ const focusMode = (pinned = null) => {
   };
 };
 const working = (id, fields = {}) => ({ id, state: 'working', ...fields });
+
+const afterSkippingUrgent = () => {
+  const focus = focusMode();
+  const other = [{ id: 'pegboard' }, { id: 'kiln-alarm', urgent: true }];
+  const show = (state = 'done') => focus.show({ id: 'porcelain', state }, ...other);
+  assert.equal(show(), 'kiln-alarm');
+  focus.skip();
+  assert.equal(show(), 'porcelain');
+  return { focus, show };
+};
+
+test('focus returns to a skipped urgent fleet when the reply timer for another fleet expires', () => {
+  const { focus, show } = afterSkippingUrgent();
+  focus.write();
+  assert.equal(show('working'), 'porcelain');
+  assert.equal(focus.reason(), 'sent');
+  focus.timeUp();
+  assert.equal(show('working'), 'kiln-alarm');
+});
+
+test('Focus returns to a skipped urgent fleet after the user replies to another fleet’s pinned lead and unpins it', () => {
+  const { focus, show } = afterSkippingUrgent();
+  focus.stayHere();
+  focus.write();
+  assert.equal(show('working'), 'porcelain');
+  assert.equal(focus.reason(), 'stay');
+  focus.unpin();
+  assert.equal(show('working'), 'kiln-alarm');
+});
+
+test('focus returns to a skipped urgent fleet after "Got it" on another fleet’s answer and "Skip for now" on that fleet’s idle card', () => {
+  const { focus, show } = afterSkippingUrgent();
+  focus.gotIt();
+  assert.equal(show(), 'porcelain');
+  assert.equal(focus.reason(), 'idle');
+  focus.skip();
+  assert.equal(show(), 'kiln-alarm');
+});
+
+test('While waiting for a reply after messaging another fleet’s idle card, Move on now brings back the skipped urgent fleet', () => {
+  const { focus, show } = afterSkippingUrgent();
+  focus.gotIt();
+  assert.equal(show(), 'porcelain');
+  assert.equal(focus.reason(), 'idle');
+  focus.write();
+  assert.equal(show('working'), 'porcelain');
+  assert.equal(focus.reason(), 'sent');
+  focus.skip();
+  assert.equal(show('working'), 'kiln-alarm');
+});
+
+test('After messaging another fleet from its pinned idle card, unpinning brings back the skipped urgent fleet', () => {
+  const { focus, show } = afterSkippingUrgent();
+  focus.gotIt();
+  assert.equal(show(), 'porcelain');
+  focus.stayHere();
+  focus.write();
+  assert.equal(show('working'), 'porcelain');
+  assert.equal(focus.reason(), 'stay');
+  focus.unpin();
+  assert.equal(show('working'), 'kiln-alarm');
+});
 
 test('focus mode switches to an urgent fleet as soon as its agent is ready for the user, and afterwards goes back to the entry it was on', () => {
   const focus = focusMode();

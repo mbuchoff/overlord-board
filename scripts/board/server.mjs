@@ -412,7 +412,7 @@ async function wakeDue() {
     for (const fleet of current.suspended ?? []) {
       if (fleet.wake == null || fleet.wake > Date.now() || (resumeFailed.get(fleet.id) ?? 0) > Date.now() - RESUME_RETRY_MS) continue;
       try {
-        await run('bash', [overlord, 'resume', fleet.id], env, SLOW_ACTION_MS);
+        await run('bash', [overlord, 'resume', fleet.id, '--wake'], env, SLOW_ACTION_MS);
         console.log(new Date().toISOString(), `resumed "${fleet.name}"`);
         woke = true;
       } catch (error) {

@@ -26,7 +26,7 @@ import { useAnswered } from './answered.js';
 import { useUrgent } from './Urgent.jsx';
 import { withoutStanding } from './standing.js';
 import { spinnerOf } from './working.js';
-import { addedRecord, keepShown, leftOut, needsYou, removable, repliedKey, sinceCleared, waitsOnUser, withoutProgress } from './question.js';
+import { addedRecord, focusRound, keepShown, leftOut, needsYou, removable, repliedKey, sinceCleared, waitsOnUser, withoutProgress } from './question.js';
 import { hideNeedless, onlyNew, ShowMenu } from './ShowMenu.jsx';
 
 // "Needs you" entries shown and not yet dealt with, kept across reloads.
@@ -94,10 +94,18 @@ function About() {
         agent or a tab changes.
       </p>
       <p>
-        "New answer" means the agent answered since you last opened its tab. A snoozed fleet's tab name starts with
-        "..." and its wake date, such as "...12/17 9am, name"; "..." alone means until you wake it. When the time
-        comes, its name goes back and it shows "snooze ended" until you open its tab. Snooze or wake a fleet with its
-        button here, ask the Robot Overlord, or rename the tab yourself.
+        "New answer" means the agent answered since you last opened its tab. A fleet snoozed in its tab has a name starting with
+        "..." and its wake date, such as "...7/14 9am, glaze samples"; "..." alone means until you wake it. When the time
+        comes, its name goes back. A fleet closed while snoozed reopens its conversations at that time. Either
+        returns to "Needs you", even if you already marked its answer Got it. An agent that's still working can
+        appear with its next answer when it stops.
+        Snooze a fleet from the table or its focus card, and wake it from the table. You can also ask the Robot
+        Overlord or rename the tab yourself.
+      </p>
+      <p>
+        The dropdown offers Focus whenever there is a card to review. Focus goes through "Needs you" first, then
+        through fleets with nothing running. If nothing is running after Got it, focus stays on the fleet so you
+        can send a message, snooze it, or close it.
       </p>
       <p>
         Write to the Robot Overlord in the box under its latest message, and to any other fleet's lead with its
@@ -209,6 +217,7 @@ export default function App() {
   const [listed, setListed] = useState(loadShown);
   const kept = data ? keepShown(needsYou(fleets, answered, replied, hide), listed, fleets, answered, hide) : null;
   const needs = kept?.needs ?? [];
+  const round = focusRound(needs, needing, replied, data?.jobs);
   const showMenu = <ShowMenu hidden={hide.hideNeedless ? leftOut(fleets, answered, replied) : []} />;
   const { opened, unfold } = useOpened(needs, Boolean(data));
   const keep = kept && JSON.stringify(kept.shown);
@@ -267,6 +276,7 @@ export default function App() {
   const needsPanel = data && (
     <NeedsYou
       needs={needs}
+      canFocus={round.length > 0}
       showMenu={showMenu}
       quiet={`${working} working · ${snoozed} snoozed${suspended.length ? ` · ${suspended.length} suspended` : ''}`}
       opened={opened}
@@ -309,7 +319,7 @@ export default function App() {
   if (hash === '#/focus') {
     return frame(
       <>
-        <FocusView needs={needs} showMenu={showMenu} fleets={fleets} loaded={Boolean(data)} sent={sent} now={now} onGotIt={gotIt} onReplying={onReplying} onReplyFailed={onReplyFailed} onCloseFleet={setClosing} onUrgent={onUrgent} />
+        <FocusView round={round} showMenu={showMenu} fleets={needing} loaded={Boolean(data)} sent={sent} now={now} onGotIt={gotIt} onReplying={onReplying} onReplyFailed={onReplyFailed} onCloseFleet={setClosing} onSnooze={setSnoozing} onUrgent={onUrgent} />
         {dialog}
       </>
     );

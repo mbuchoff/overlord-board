@@ -27,10 +27,10 @@ function showRow(event, fleet) {
   flash(row);
 }
 
-export const LABEL = { blocked: 'Blocked', error: 'Error', question: 'Question', answer: 'New answer', added: 'Added by you', stay: 'Staying', sent: 'Awaiting answer' };
+export const LABEL = { blocked: 'Blocked', error: 'Error', question: 'Question', answer: 'New answer', added: 'Added by you', stay: 'Staying', sent: 'Awaiting answer', idle: 'Nothing running', editing: 'Editing' };
 // Red for stuck, amber for a question, blue for a new answer, as on the table;
 // grey for a fleet the user put there.
-export const TONE = { blocked: 'bg-destructive text-white', error: 'bg-destructive text-white', question: 'bg-warning text-white', answer: 'bg-info text-white', added: 'bg-muted-foreground text-background', stay: 'bg-primary text-primary-foreground', sent: 'bg-muted-foreground text-background' };
+export const TONE = { blocked: 'bg-destructive text-white', error: 'bg-destructive text-white', question: 'bg-warning text-white', answer: 'bg-info text-white', added: 'bg-muted-foreground text-background', stay: 'bg-primary text-primary-foreground', sent: 'bg-muted-foreground text-background', idle: 'bg-muted-foreground text-background', editing: 'bg-muted-foreground text-background' };
 
 function Need({ need, unfolded, onUnfold, sent, now, onGotIt, onReplying, onReplyFailed }) {
   const { fleet, agent, why, key, worker } = need;
@@ -152,7 +152,7 @@ export function useOpened(needs, loaded) {
 // The "Needs you" list, in the top bar's dropdown: a count and summary, then
 // one entry per agent waiting on the user (a lead, or a worker blocked on a prompt), urgent fleets first, then highest
 // priority first.
-export function NeedsYou({ needs, showMenu, quiet, opened, unfold, sent, now, onGotIt, onReplying, onReplyFailed }) {
+export function NeedsYou({ needs, canFocus, showMenu, quiet, opened, unfold, sent, now, onGotIt, onReplying, onReplyFailed }) {
   // Entries coming and going move the others into place instead of jumping.
   const [list] = useSlide();
   return (
@@ -162,8 +162,8 @@ export function NeedsYou({ needs, showMenu, quiet, opened, unfold, sent, now, on
         {needs.length > 0 && <span className="need-summary mr-auto text-sm text-warning">{summary(needs)}</span>}
         <span className="ml-auto text-xs text-muted-foreground">{quiet}</span>
         {showMenu}
-        {needs.length > 0 && (
-          <Button asChild size="xs" title="Go through these one at a time, in this order">
+        {canFocus && (
+          <Button asChild size="xs" title="Go through Needs you and fleets with nothing running">
             <a href="#/focus"><Crosshair />Focus</a>
           </Button>
         )}

@@ -28,6 +28,12 @@ Open [http://127.0.0.1:8790](http://127.0.0.1:8790). Press **New fleet**, give t
 
 During UI development, run `npm start -- --dev` for Vite with live updates on port 8791. Use `npm start -- --port 8890` to override the stable port for the current process. `HERDR_SPACE` can select a space when there is more than one. `HC` can point to a specific `hc` executable.
 
+## Focus mode
+
+Open **Focus** from the **Needs you** dropdown. Focus reviews the cards that need your attention first, then shows one card per idle fleet. Press **Got it** to clear an answer. If the fleet is idle, its card stays open so you can send a message, snooze it, or close it. Use **Skip for now** to leave a card for later.
+
+When a snooze ends, the fleet returns to **Needs you**, even if you already acknowledged its earlier reply. A fleet suspended until a set time reopens when it is due. If a lead is still working when its fleet wakes, its next answer can appear when the turn finishes.
+
 ## Configuration
 
 The board reads `${XDG_CONFIG_HOME:-~/.config}/overlord-board/config.json` at startup. Set `OVERLORD_CONFIG` to use a different file. A missing file uses defaults. Invalid JSON and invalid settings are reported when the server starts. Restart the board after editing the file.

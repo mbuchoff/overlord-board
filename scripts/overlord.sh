@@ -14,7 +14,7 @@
 #   overlord.sh snooze <terminal> (--for <45m|3h|2d> | --until <YYYY-MM-DD [HH:MM]> | --indefinitely)
 #   overlord.sh wake <terminal>
 #   overlord.sh suspend <terminal> [--for <45m|3h|2d> | --until <YYYY-MM-DD [HH:MM]>] [--force]
-#   overlord.sh resume <suspended fleet's id or name>
+#   overlord.sh resume <suspended fleet's id or name> [--wake]
 #   overlord.sh closed
 #   overlord.sh reopen <closed fleet's id or name> [--at <priority, default 1: the top>]
 #   overlord.sh forget <suspended or closed fleet's id or name>
@@ -414,7 +414,7 @@ cmd_snooze() {
   # A new snooze replaces the flag from the last time the fleet woke.
   local lead
   for lead in $(cmd_roster --json | jq -r --arg id "$(jq -r '.id' <<<"$tab")" '.tabs[] | select(.id == $id) | .agents[].address'); do
-    "$hc" label "$lead" overlord.woke= >/dev/null
+    "$hc" label "$lead" overlord.woke= overlord.wake_id= >/dev/null
   done
   # Snoozed fleets wake only while the board runs.
   [[ "${OVERLORD_BOARD_RUNNING:-}" == 1 ]] || cmd_board >/dev/null
@@ -425,7 +425,7 @@ cmd_snooze() {
 # latest answers unseen, so Herdr and the board flag it until the user opens it.
 cmd_wake() {
   [[ $# -eq 1 ]] || usage
-  local address tab snooze name tab_id lead turn seen
+  local address tab snooze name tab_id lead turn seen wake_id
   address="$(address_of "$1")"
   tab="$(tab_of "$address")"
   [[ -n "$tab" ]] || die "no tab shows $address" 3
@@ -434,19 +434,20 @@ cmd_wake() {
   [[ "$snooze" != null ]] || die "$(jq -r '.name' <<<"$tab") isn't snoozed"
   name="$(jq -r '.name' <<<"$snooze")"
   tab_id="$(jq -r '.id' <<<"$tab")"
-  cmd_place "$address" --tab "$name" >/dev/null
-  for lead in $(cmd_roster --json | jq -r --arg id "$tab_id" '.tabs[] | select(.id == $id) | .agents[].address'); do
+  # One wake can bring back a reply the user acknowledged on an earlier wake.
+  wake_id="$(node -p "require('node:crypto').randomUUID()")"
+  for lead in $(cmd_roster --json | jq -r --arg id "$tab_id" '.tabs[] | select(.id == $id) | .agents[] | select(.turn > 0 or .app == "claude-code" or .app == "codex") | .address'); do
     read -r turn seen < <("$hc" get "$lead" --json | jq -r '"\(.turn // 0) \(.labels["herdr.seen"] // "0")"')
-    # Herdr tracks what the user has seen only for agents that have answered,
-    # so a fleet that never has gets its name back without a flag.
     if (( turn == 0 )); then
-      continue
+      # Use the same unread marker as a reopened conversation at turn zero.
+      "$hc" label "$lead" "overlord.woke=$turn" "overlord.wake_id=$wake_id" overlord.unseen=1 herdr.seen= >/dev/null
     elif (( seen >= turn )); then
-      "$hc" label "$lead" "overlord.woke=$turn" "herdr.seen=$((turn - 1))" >/dev/null
+      "$hc" label "$lead" "overlord.woke=$turn" "overlord.wake_id=$wake_id" "herdr.seen=$((turn - 1))" >/dev/null
     else
-      "$hc" label "$lead" "overlord.woke=$turn" >/dev/null
+      "$hc" label "$lead" "overlord.woke=$turn" "overlord.wake_id=$wake_id" >/dev/null
     fi
   done
+  cmd_place "$address" --tab "$name" >/dev/null
   jq -nc --arg a "$address" --arg tab "$name" '{address: $a, tab: $tab, woke: true}'
 }
 
@@ -509,9 +510,9 @@ cmd_suspend() {
 # Resume a suspended fleet: a new tab under its old name, at its old
 # priority, with each lead back on its conversation.
 cmd_resume() {
-  [[ $# -eq 1 ]] || usage
+  [[ $# -eq 1 || ( $# -eq 2 && "$2" == --wake ) ]] || usage
   local record
-  record="$(suspend_js resumable "$1")" || exit $?
+  record="$(suspend_js resumable "$@")" || exit $?
   reopen_record "$record" "$(jq '.priority' <<<"$record")"
   suspend_js remove "$(jq -r '.id' <<<"$record")"
 }
@@ -565,9 +566,11 @@ name_from() { # name_from <fleet name>
 reopen_record() { # reopen_record <record json> <at> [hc run options...]
   local record="$1" at="$2"
   shift 2
-  local space tab_id count i lead address first="" name_args argv result started=()
+  local space tab_id count i lead address first="" name_args argv result started=() wake_id wake_labels=()
   space="$(space_id)"
   tab_id="tb$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  wake_id="$(jq -r '.wake_id // empty' <<<"$record")"
+  [[ -z "$wake_id" ]] || wake_labels=(--label overlord.woke=0 --label "overlord.wake_id=$wake_id")
   count="$(jq '.leads | length' <<<"$record")"
   for ((i = 0; i < count; i++)); do
     lead="$(jq -c ".leads[$i]" <<<"$record")"
@@ -580,6 +583,7 @@ reopen_record() { # reopen_record <record json> <at> [hc run options...]
     fi
     result="$("$hc" run --bg --json --outlive-parent "$@" ${name_args[@]+"${name_args[@]}"} --cwd "$(jq -r '.cwd' <<<"$lead")" \
       --label "herdr.space=$space" --label "herdr.tab=$tab_id" --label "overlord=managed" \
+      ${wake_labels[@]+"${wake_labels[@]}"} \
       $(jq -r 'if .unseen then "--label overlord.unseen=1" else empty end' <<<"$lead") \
       $(jq -r 'if .urgent then "--label overlord.urgent=1" else empty end' <<<"$lead") \
       -- env "PATH=$(dirname "$hc"):$PATH" "LANG=${LANG:-C.UTF-8}" "LC_ALL=${LC_ALL:-${LANG:-C.UTF-8}}" "${argv[@]}")" \

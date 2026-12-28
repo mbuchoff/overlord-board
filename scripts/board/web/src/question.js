@@ -1,4 +1,5 @@
-import { blockedWorkers } from './format.js';
+import { blockedWorkers, isAgent } from './format.js';
+import { spinnerOf } from './working.js';
 
 // An agent's open question: the last paragraph of its reply, when that
 // paragraph is a question. Agents ask the user in a paragraph of its own at
@@ -23,7 +24,12 @@ export function withoutQuestion(text) {
 // agent and the reply. It covers the reply's question and the reply itself
 // as a new answer, so "Got it" takes the entry off at once, without waiting
 // for the server to count the answer as read. A newer reply has a new key.
-export const questionKey = (agent) => `${agent.address}@${agent.reply?.at}`;
+export function questionKey(agent) {
+  const key = `${agent.address}@${agent.reply?.at}`;
+  // Keep the wake attached to this reply when a turn ends without replacing it.
+  const wake = agent.wake_id ?? (agent.snooze_ended ? agent.woke_turn : null);
+  return wake == null ? key : `${key}@wake@${wake}`;
+}
 
 // The question an agent has open for the user, or null. An agent working
 // again has most likely had its question answered; the overlord gets several
@@ -58,7 +64,7 @@ function needOf(fleet, agent, dismissed, hideNeedless) {
   if (agent.state === 'blocked') return { why: 'blocked', text: agent.latest ?? null };
   if (agent.state === 'error') return { why: 'error', text: agent.latest ?? null };
   // A scheduled run isn't for the user until it's over, nor if it found nothing.
-  if (agent.scheduled) return null;
+  if (agent.scheduled && !agent.snooze_ended) return null;
   const question = questionOf(fleet, agent, dismissed);
   if (question) return { why: 'question', text: agent.reply.text, question };
   // The overlord answering only notes that agents exited (the user closing
@@ -67,9 +73,11 @@ function needOf(fleet, agent, dismissed, hideNeedless) {
   if (agent.state !== 'working' && (agent.unseen || agent.snooze_ended) && !dismissed.has(questionKey(agent))) {
     if (hideNeedless && isNeedless(agent)) {
       const { pending } = agent.reply;
-      if (!pending || !stillWaits(pending, agent.reply) || dismissed.has(`${agent.address}@${pending.at}`)) return null;
+      if (!pending || !stillWaits(pending, agent.reply)) return null;
+      const key = questionKey({ ...agent, reply: pending });
+      if (dismissed.has(key)) return null;
       const asked = openQuestion(pending.text);
-      return { why: asked ? 'question' : 'answer', text: pending.text, question: asked ?? undefined, at: pending.at, key: `${agent.address}@${pending.at}`, asks: pending.asks };
+      return { why: asked ? 'question' : 'answer', text: pending.text, question: asked ?? undefined, at: pending.at, key, asks: pending.asks };
     }
     return { why: 'answer', text: agent.reply?.text ?? agent.latest ?? null };
   }
@@ -98,6 +106,25 @@ export function needsYou(fleets, dismissed = new Set(), replied = new Set(), { h
       return need ? [{ fleet, agent, ...need }] : [];
     }),
   ]));
+}
+
+// Focus goes through Needs you first, then gives each fleet that has stopped
+// a turn of its own. Use the standing of all fleets, even with AI status off.
+function idleEntry(fleet, agent) {
+  return { fleet, agent, why: 'idle', text: agent.reply?.text ?? agent.latest ?? null, key: `${questionKey(agent)}@idle` };
+}
+
+export function focusRound(needs, fleets, replied = new Set(), jobs = []) {
+  const listed = new Set(needs.map(({ fleet }) => fleet.id));
+  const scheduled = new Set(jobs.filter((job) => job.state === 'on' && job.next != null).map((job) => job.chat.address));
+  const idle = [...fleets].sort(byUrgency).flatMap((fleet) => {
+    if (fleet.overlord || fleet.snooze || fleet.suspended || listed.has(fleet.id)) return [];
+    if (fleet.agents.some((agent) => scheduled.has(agent.address) || replied.has(repliedKey(agent)) || agent.reply?.kind === 'checking')) return [];
+    if (spinnerOf(fleet, listed, fleets)) return [];
+    const agent = fleet.agents.filter(isAgent).sort((a, b) => (b.reply?.at ?? 0) - (a.reply?.at ?? 0))[0];
+    return agent ? [idleEntry(fleet, agent)] : [];
+  });
+  return [...needs, ...idle];
 }
 
 // The new answers `hideNeedless` leaves off the list: { fleet, text }.
@@ -197,7 +224,12 @@ export function keepShown(live, shown, fleets, handled = new Set(), { hideNeedle
   const listed = new Set(needs.map((need) => need.agent.address));
   const records = needs
     .filter((need) => need.why === 'answer' || need.why === 'question')
-    .map(({ agent, why, text, question, key, at, asks }) => ({ address: agent.address, why, text, question, key, turn: agent.turn ?? 0, at: at ?? agent.reply?.at ?? agent.since_ms ?? null, asks: asks ?? (why === 'question' || agent.reply?.kind === 'ask') }));
+    .map(({ agent, why, text, question, key, at, asks }) => ({
+      address: agent.address, why, text, question, key, turn: agent.turn ?? 0,
+      at: at ?? agent.reply?.at ?? agent.since_ms ?? null,
+      asks: asks ?? (why === 'question' || agent.reply?.kind === 'ask'),
+      ...(agent.snooze_ended && { woken: true }),
+    }));
   for (const record of shown) {
     if (listed.has(record.address) || handled.has(record.key)) continue;
     const found = leads.get(record.address);
@@ -211,7 +243,7 @@ export function keepShown(live, shown, fleets, handled = new Set(), { hideNeedle
     const needless = hideNeedless && found && isNeedless(found.agent);
     const reply = found?.agent.reply;
     // Listed before the user turned the setting on, or while it was read.
-    if (needless && !added && !newer && isProgress(reply) && record.key === questionKey(found.agent)) continue;
+    if (needless && !added && !newer && isProgress(reply) && record.key === questionKey(found.agent) && !record.woken) continue;
     const stillNew = needless && !found.fleet.overlord && stillWaits(record, reply);
     if (!found || (!added && newer && !quietSince && !stillNew)) continue;
     records.push(record);
@@ -282,11 +314,14 @@ export function focusOn(needs, current, skipped) {
 // wrote to: focus stays where it is while that's there, as if its entry still
 // needed them, but never goes to it from another entry.
 export function focusEntry(needs, { current, shown, tookOver, skipped, skippedUrgent }, pinned = null, awaited = null) {
-  const at = (address) => needs.find((need) => need.agent.address === address) ?? (awaited?.agent.address === address ? awaited : null);
+  const at = (address) => (awaited?.agent.address === address ? awaited : needs.find((need) => need.agent.address === address) ?? null);
   const was = pinned ?? at(current);
-  const urgent = needs.filter((need) => need.fleet.urgent && !skippedUrgent.includes(waitingKey(need)));
+  const urgent = needs.filter((need) => need.why !== 'idle' && need.fleet.urgent && !skippedUrgent.includes(waitingKey(need)));
   const onPage = (n) => n.agent.address === shown;
-  const need = urgent.find(onPage) ?? urgent.find((n) => n.agent.state !== 'working') ?? (tookOver ? at(shown) : null);
+  const takeover = tookOver ? at(shown) : null;
+  const need = takeover && (takeover.why === 'idle' || takeover.why === 'editing')
+    ? takeover
+    : urgent.find(onPage) ?? urgent.find((n) => n.agent.state !== 'working') ?? takeover;
   if (!need) return { need: was ?? focusOn(needs, current, skipped), interrupted: null };
   return { need, interrupted: was && was.agent.address !== need.agent.address ? was : null };
 }
@@ -312,8 +347,29 @@ export function afterSkip(place, need, interrupted) {
     current: interrupted ? place.current : null,
     tookOver: false,
     skipped: [...place.skipped.filter((key) => key !== skip), skip],
-    skippedUrgent: need.fleet.urgent ? [...place.skippedUrgent, skip] : place.skippedUrgent,
+    skippedUrgent: need.fleet.urgent && need.why !== 'idle' ? [...place.skippedUrgent, skip] : place.skippedUrgent,
   };
+}
+
+const needsAttention = ({ why }) => canGotIt(why) || why === 'blocked' || why === 'error';
+
+// Count a Needs you entry when it leaves that list. Release skipped urgent
+// fleets only when the card is gone too, including any wait, pin or draft.
+export function focusCompletion(open, round, here, finishing) {
+  const active = new Set(round.filter(needsAttention).map((n) => n.agent.address));
+  const completed = open.filter((old) => needsAttention(old) && !active.has(old.agent.address));
+  const pending = new Map(finishing);
+  for (const old of completed) pending.set(old.agent.address, old.fleet.id);
+  for (const address of active) pending.delete(address);
+  const left = [];
+  for (const [address, id] of pending) {
+    // An idle card can move to another lead in the fleet, then wait for
+    // that lead's reply when the user messages it.
+    if (here.some((n) => n.agent.address === address || (!needsAttention(n) && n.fleet.id === id))) continue;
+    left.push(address);
+    pending.delete(address);
+  }
+  return { completed, left, finishing: pending };
 }
 
 // The skips (waitingKey) whose entries are still on "Needs you".
@@ -333,6 +389,21 @@ export function afterDealt(place, addresses, needs, pinned = null, awaited = nul
   const next = { ...place, current: gone(place.current), shown: gone(place.shown), skipped: stillWaiting(place.skipped, needs), skippedUrgent: [] };
   const { need, interrupted } = focusEntry(needs, next, pinned, awaited);
   return afterShowing(next, need, interrupted);
+}
+
+// Keep a fleet on the page after Got it even if its idle card belongs to a
+// different lead. The same applies to the card an urgent fleet interrupted.
+// A pin, a reply wait, or an editor with a draft stays with its own agent.
+export function followIdle(place, open, round, ...held) {
+  const follow = (address) => {
+    if (!address || held.some((n) => n?.agent.address === address) || round.some((n) => n.agent.address === address)) return address;
+    const previous = open.find((n) => n.agent.address === address);
+    const idle = previous && round.find((n) => n.why === 'idle' && n.fleet.id === previous.fleet.id);
+    return idle?.agent.address ?? address;
+  };
+  const current = follow(place.current);
+  const shown = follow(place.shown);
+  return current === place.current && shown === place.shown ? place : { ...place, current, shown };
 }
 
 // Focus mode's place when it opens again with the skips it had (`kept`), after
@@ -382,21 +453,24 @@ export function afterReorder(place, needs, fleets, before, awaited = null) {
   const up = addresses(raisedFleets(before, order));
   const movedAgents = addresses(movedUp(before, order));
   const moved = new Set(needs.filter((need) => movedAgents.has(need.agent.address)).map(waitingKey));
-  const shown = [...needs, ...(awaited ? [awaited] : [])].find((need) => need.agent.address === current);
-  const passed = shown && needs.some((need) => up.has(need.agent.address) && need.fleet.priority < shown.fleet.priority);
+  const shown = (awaited?.agent.address === current ? awaited : needs.find((need) => need.agent.address === current));
+  const passed = shown && needs.some((need) => (need.why !== 'idle' || shown.why === 'idle') && up.has(need.agent.address) && need.fleet.priority < shown.fleet.priority);
   return { ...place, current: passed ? null : current, skipped: skipped.filter((key) => !moved.has(key)) };
 }
 
 // The entry focus mode shows while the user stays with one agent (`stay`, an
 // address): its "Needs you" entry while it has one, else the agent as it is
 // now (why 'stay'), so a reply or "Got it" doesn't move focus on. Null when
-// that agent is gone (its fleet closed): focus goes back to "Needs you".
+// that agent is gone or snoozed: focus goes back to the round.
 export function stayingWith(needs, fleets, stay) {
   if (!stay) return null;
   const listed = needs.find((need) => need.agent.address === stay);
   if (listed) return listed;
   for (const fleet of fleets) {
-    const agent = [...fleet.agents, ...(fleet.worker_rows ?? [])].find((a) => a.address === stay);
+    if (fleet.snooze || fleet.suspended) continue;
+    const lead = fleet.agents.find((a) => a.address === stay);
+    if (lead && isAgent(lead) && needs.some((n) => n.why === 'idle' && n.fleet.id === fleet.id)) return idleEntry(fleet, lead);
+    const agent = lead ?? fleet.worker_rows?.find((a) => a.address === stay);
     if (agent) return { fleet, agent, why: 'stay', text: agent.reply?.text ?? agent.latest ?? null, question: null, key: `${stay}@stay` };
   }
   return null;
@@ -412,8 +486,15 @@ export const ANSWER_WAIT_MS = 30_000;
 // answer focus mode waits for and keeps it there as any entry does, or once
 // that agent is gone.
 export function awaitingAnswer(needs, fleets, address) {
-  const entry = stayingWith(needs, fleets, address);
+  const entry = stayingWith(needs.filter((need) => need.why !== 'idle'), fleets, address);
   return entry?.why === 'stay' ? { ...entry, why: 'sent' } : null;
+}
+
+// A new answer that is only progress ends the wait as an idle card once
+// everything in its fleet has stopped and the answer has been read.
+export function idleAfterAnswer(round, awaited, replyAt) {
+  if (!awaited || !isProgress(awaited.agent.reply) || !(awaited.agent.reply.at > (replyAt ?? -Infinity))) return null;
+  return round.find((need) => need.why === 'idle' && need.fleet.id === awaited.fleet.id) ?? null;
 }
 
 // When that wait ends (ms): at `until`, or null for not yet, however late it

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeArgs, claudeSettings, codexArgs, codexSession, listSuspended, openElsewhere, removeSuspended, saveSuspended, yoloArgs } from './suspend.mjs';
+import { claudeArgs, claudeSettings, codexArgs, codexSession, listSuspended, openElsewhere, removeSuspended, resumable, saveSuspended, yoloArgs } from './suspend.mjs';
 
 const line = (fields) => JSON.stringify(fields);
 
@@ -76,4 +76,18 @@ test('an agent the overlord reopens runs without permission prompts, whatever mo
   assert.deepEqual(yoloArgs(['claude', '--resume', 's1', '--dangerously-skip-permissions']), ['claude', '--resume', 's1', '--dangerously-skip-permissions']);
   assert.deepEqual(yoloArgs(['codex', 'resume', 'c1', '--no-daemon', '-a', 'on-request', '-s', 'workspace-write', '-m', 'gpt-6.2']),
     ['codex', 'resume', 'c1', '--dangerously-bypass-approvals-and-sandbox', '--no-daemon', '-m', 'gpt-6.2']);
+});
+
+test('A suspended fleet’s leads appear unread if it wakes on schedule and keep their prior read state if it is resumed manually', async () => {
+  const record = {
+    wake: 2_000,
+    leads: ['00000000-0000-4000-8000-000000000010', '00000000-0000-4000-8000-000000000020'].map((session) => ({ app: 'codex', unseen: false, session, argv: ['codex', 'resume', session] })),
+  };
+  const due = await resumable(record, { waking: true, now: 2_000 });
+  assert.deepEqual(due.leads.map((lead) => lead.unseen), [true, true]);
+  assert.ok(due.wake_id);
+  const manual = await resumable(record);
+  assert.deepEqual(manual.leads.map((lead) => lead.unseen), [false, false]);
+  assert.equal(manual.wake_id, undefined);
+  await assert.rejects(resumable(record, { waking: true, now: 1_000 }), /not due/i);
 });

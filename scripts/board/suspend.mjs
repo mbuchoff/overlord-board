@@ -10,8 +10,9 @@
 // Run directly, for overlord.sh:
 //   node suspend.mjs save <tab id> "<tab name>" <priority> <45m|3h|2d|YYYY-MM-DD [HH:MM]|never>
 //       with the leads' `hc get --json` facts as a JSON array on stdin
-//   node suspend.mjs show <id or name> | resumable <id or name> | remove <id> | list
+//   node suspend.mjs show <id or name> | resumable <id or name> [--wake] | remove <id> | list
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { open, readdir, readFile, rename, rm, stat, writeFile, mkdir } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -218,14 +219,23 @@ function running(pid) {
 // A fleet's record ready to reopen: each lead runs without permission
 // prompts. Refused, with exit code 4, while a Claude lead's conversation is
 // open in a running agent.
-export async function resumable(record) {
+export async function resumable(record, { waking = false, now = Date.now() } = {}) {
+  if (waking && (record.wake == null || record.wake > now)) throw new Error('That fleet is not due to wake.');
   const open = await openElsewhere(path.join(os.homedir(), '.claude'), record);
   if (open.length) {
     const error = new Error(`${open.map((o) => `${o.address}'s conversation is open in a running agent (pid ${o.pid})`).join('; ')}: end that agent first`);
     error.exitCode = 4;
     throw error;
   }
-  return { ...record, leads: record.leads.map((lead) => ({ ...lead, argv: yoloArgs(lead.argv) })) };
+  return {
+    ...record,
+    ...(waking && { wake_id: randomUUID() }),
+    leads: record.leads.map((lead) => ({
+      ...lead,
+      ...(waking && { unseen: true }),
+      argv: yoloArgs(lead.argv),
+    })),
+  };
 }
 
 // A suspended fleet by its id or its name.
@@ -257,19 +267,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
         process.exit(3);
       }
       console.log(JSON.stringify(record));
-    } else if (command === 'resumable' && args.length === 1) {
+    } else if (command === 'resumable' && (args.length === 1 || (args.length === 2 && args[1] === '--wake'))) {
       const record = await findSuspended(dir, args[0]);
       if (!record) {
         console.error(`no suspended fleet ${args[0]}`);
         process.exit(3);
       }
-      console.log(JSON.stringify(await resumable(record)));
+      console.log(JSON.stringify(await resumable(record, { waking: args[1] === '--wake' })));
     } else if (command === 'remove' && args.length === 1) {
       await removeSuspended(dir, args[0]);
     } else if (command === 'list') {
       console.log(JSON.stringify(await listSuspended(dir)));
     } else {
-      console.error('usage: node suspend.mjs save <tab id> "<tab name>" <priority> <wake|never> | show <id or name> | resumable <id or name> | remove <id> | list');
+      console.error('usage: node suspend.mjs save <tab id> "<tab name>" <priority> <wake|never> | show <id or name> | resumable <id or name> [--wake] | remove <id> | list');
       process.exit(2);
     }
   } catch (error) {
