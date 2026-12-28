@@ -30,7 +30,7 @@ During UI development, run `npm start -- --dev` for Vite with live updates on po
 
 ## Focus mode
 
-Open **Focus** from the **Needs you** dropdown. Focus reviews the cards that need your attention first, then shows one card per idle fleet. Press **Got it** to clear an answer. If the fleet is idle, its card stays open so you can send a message, snooze it, or close it. Use **Skip for now** to leave a card for later.
+Open **Focus** from the **Needs you** dropdown. Focus reviews the cards that need your attention first, then shows one card per idle fleet, except fleets with a scheduled job still to run. Press **Got it** to clear an answer. If the fleet is idle, its card stays open so you can send a message, snooze it, or close it. Use **Skip for now** to leave a card for later.
 
 When a snooze ends, the fleet returns to **Needs you**, even if you already acknowledged its earlier reply. A fleet suspended until a set time reopens when it is due. If a lead is still working when its fleet wakes, its next answer can appear when the turn finishes.
 

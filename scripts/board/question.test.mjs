@@ -23,7 +23,7 @@ test('Focus cycles through "Needs you" before showing one card per idle fleet fo
   const fleets = [
     fleet(1, [lead('clay', { reply: { at: 1 } }), lead('glaze', { app: 'codex', reply: { at: 2 } })], { urgent: true }),
     fleet(2, [lead('rim-note', { unseen: true })]),
-    fleet(3, [lead('potter')], { standing: { state: 'potter', line: 'Waiting for the kiln slot' } }),
+    fleet(3, [lead('potter')], { standing: { state: 'person', line: 'Waiting for the kiln slot' } }),
     fleet(4, [lead('added')]),
     fleet(5, [lead('prompt')], { worker_rows: [lead('helper-prompt', { state: 'blocked' })] }),
   ];
