@@ -26,7 +26,7 @@ npm start
 
 Open [http://127.0.0.1:8790](http://127.0.0.1:8790). Press **New fleet**, give the task a name and request, and check the preview before pressing **Start**. The default configuration shows one kind, **Task**, and creates dated folders in `~/repos/tasks`. Use Control-C in the server terminal to stop the board. The stable board wakes snoozed fleets and runs scheduled work while it is running.
 
-During UI development, run `npm start -- --dev` for Vite with live updates on port 8791. Use `npm start -- --port 8890` to override the stable port for the current process. `HERDR_SPACE` can select a space when there is more than one. `HC` can point to a specific `hc` executable. Set `OVERLORD_AGENT_SHELL` to the absolute path of a shell if Claude Code should run commands in that shell.
+During UI development, run `npm start -- --dev` for Vite with live updates on port 8791. Use `npm start -- --port 8890` to override the stable port for the current process. `HERDR_SPACE` can select a space when there is more than one. `HC` can point to a specific `hc` executable.
 
 ## Configuration
 
@@ -43,6 +43,8 @@ cp -n config.example.json "${XDG_CONFIG_HOME:-$HOME/.config}/overlord-board/conf
 | --- | --- |
 | `repos` | Root for new fleet and job folders. Defaults to `~/repos`. Use an absolute path or a path beginning with `~/`. |
 | `ports.stable`, `ports.dev` | Listening ports. Defaults are 8790 and 8791. |
+| `agentShell` | Absolute path or `~/` path to the shell Claude uses for commands in newly spawned agents and jobs. By default Claude chooses its shell. `OVERLORD_AGENT_SHELL` overrides this setting, and an empty override lets Claude choose. |
+| `agentRoles` | Optional display rules for agents, checked in order. Each rule has a `label` and can match a `markerFile` relative to the agent's folder or an ancestor `directory` by name. A rule with only a label matches any agent. The default label is **Agent**. |
 | `kinds` | Fleet kinds in the order shown in the form. Omit for **Task**. A single kind hides the chooser. |
 | `ticketPattern` | Case-insensitive regular expression for form validation. Supply the pattern without delimiters or anchors. The default accepts keys such as `GARDEN-12`. |
 | `ticketLink` | Optional `baseUrl`, `keyPattern` and `label`. The board appends the uppercase key from the start of the fleet's name or a workspace folder component to the URL. Include the trailing slash or delimiter in `baseUrl`. Omit `baseUrl` to hide the link. |

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -47,6 +47,35 @@ function pattern(value, field) {
 
 function folderMode(value, field) {
   if (!['unique', 'reuse', 'ticket-workspace'].includes(value)) throw new Error(`${field} must be unique, reuse or ticket-workspace`);
+}
+
+function agentRolesOf(rules = []) {
+  if (!Array.isArray(rules)) throw new Error('agentRoles must be a list');
+  return rules.map((entry, index) => {
+    const field = `agentRoles[${index}]`;
+    const rule = object(entry, field);
+    const { label, markerFile, directory } = rule;
+    string(label, `${field}.label`);
+    if (markerFile !== undefined) {
+      string(markerFile, `${field}.markerFile`);
+      if (directory !== undefined || path.isAbsolute(markerFile) || markerFile.split('/').includes('..')) {
+        throw new Error(`${field}.markerFile must be relative to the agent's folder and used without directory`);
+      }
+    }
+    if (directory !== undefined && string(directory, `${field}.directory`).includes('/')) {
+      throw new Error(`${field}.directory must be a single directory name`);
+    }
+    return { label, markerFile, directory };
+  });
+}
+
+export function agentRole(folder, rules) {
+  for (const { label, markerFile, directory } of rules) {
+    if (markerFile === undefined && directory === undefined) return label;
+    if (folder && markerFile !== undefined && existsSync(path.join(folder, markerFile))) return label;
+    if (folder && directory !== undefined && path.dirname(folder).split(path.sep).includes(directory)) return label;
+  }
+  return 'Agent';
 }
 
 function kindOf(value, index) {
@@ -134,8 +163,15 @@ function validate(raw) {
   const stopTicketContainers = 'stopTicketContainers' in config
     ? boolean(config.stopTicketContainers, 'stopTicketContainers')
     : false;
+  const agentShell = 'agentShell' in config ? string(config.agentShell, 'agentShell') : '';
+  if (agentShell && !path.isAbsolute(agentShell) && !agentShell.startsWith('~/')) {
+    throw new Error('agentShell must be an absolute path or start with ~/');
+  }
+  const shell = process.env.OVERLORD_AGENT_SHELL ?? agentShell;
   return {
     repos, ports, kinds: checkedKinds, ticketPattern, starters, emailTriggers, stopTicketContainers, report: config.report ?? '',
+    agentShell: shell.startsWith('~/') ? resolveHome(shell) : shell,
+    agentRoles: agentRolesOf(config.agentRoles),
     ticketLink: ticketLink?.baseUrl ? { ...ticketLink, keyPattern: ticketLink.keyPattern ?? ticketPattern } : null,
   };
 }
@@ -167,16 +203,22 @@ export function pageConfig(config) {
   };
 }
 
+export function hcCommand() {
+  const installed = path.join(os.homedir(), '.local', 'bin', 'hc');
+  return process.env.HC || (existsSync(installed) ? installed : 'hc');
+}
+
 // Settings also used by the shell commands.
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const config = loadConfig();
     switch (process.argv[2]) {
       case 'stable': console.log(config.ports.stable); break;
       case 'dev': console.log(config.ports.dev); break;
       case 'repos': console.log(config.repos); break;
+      case 'agent-shell': console.log(config.agentShell); break;
       case 'stop-ticket-containers': console.log(config.stopTicketContainers); break;
-      default: throw new Error('Choose stable, dev, repos or stop-ticket-containers.');
+      default: throw new Error('Choose stable, dev, repos, agent-shell or stop-ticket-containers.');
     }
   } catch (error) {
     console.error(error.message);

@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { slug } from './newtask.mjs';
-import { loadConfig } from './config.mjs';
+import { hcCommand, loadConfig } from './config.mjs';
 import { closedDir, noteLead, saveClosed } from './closed.mjs';
 import { claudeArgs, openElsewhere, yoloArgs } from './suspend.mjs';
 import { ABOUT_RUN } from './transcript.mjs';
@@ -336,12 +336,10 @@ I scheduled this message (${describeRepeat(job.repeat)}) and the Overlord Board 
 - Then give me your reply: lead with what's new since the last run.`;
 }
 
-const AGENT_SHELL = process.env.OVERLORD_AGENT_SHELL;
-
 // How to start the agent for a job whose conversation is closed, as
 // reopen_record in overlord.sh takes it: { name, priority, leads: [lead] }.
 // With `message`, the agent starts on it at once.
-export function launchRecord(job, message = null) {
+export function launchRecord(job, message = null, agentShell = '') {
   const { how, app, cwd, name, lead, from } = job.chat;
   const said = message ? [message] : [];
   let argv;
@@ -354,8 +352,8 @@ export function launchRecord(job, message = null) {
     // Titled as overlord.sh spawn does.
     argv = ['sh', '-c', 'printf "\\033]0;%s\\007" "$0"; exec "$@"', name, 'codex', '--no-daemon', '--dangerously-bypass-approvals-and-sandbox', '-c', 'tui.terminal_title=[]', ...said];
   } else argv = ['claude', '--name', name, '--dangerously-skip-permissions', ...said];
-  // `env` runs it, so a variable can go first. overlord.sh spawn says why bash.
-  if (app === 'claude-code' && AGENT_SHELL && existsSync(AGENT_SHELL)) argv = [`CLAUDE_CODE_SHELL=${AGENT_SHELL}`, ...argv];
+  // The shell wrapper launches this with env, so a variable can go first.
+  if (app === 'claude-code' && agentShell && existsSync(agentShell)) argv = [`CLAUDE_CODE_SHELL=${agentShell}`, ...argv];
   return { name: job.name, priority: job.priority, leads: [{ address: lead?.address ?? job.id, app, name: lead?.name ?? name, cwd: lead?.cwd ?? cwd, unseen: false, urgent: lead?.urgent === true, argv }] };
 }
 
@@ -435,7 +433,7 @@ function flags(args) {
 }
 
 const hcGet = (terminal) => new Promise((resolve, reject) => {
-  execFile(process.env.HC || 'hc', ['get', terminal, '--json'], (error, stdout) => (error ? reject(new Error(`no live terminal ${terminal}`)) : resolve(JSON.parse(stdout))));
+  execFile(hcCommand(), ['get', terminal, '--json'], (error, stdout) => (error ? reject(new Error(`no live terminal ${terminal}`)) : resolve(JSON.parse(stdout))));
 });
 
 async function add(dir, given) {
@@ -492,7 +490,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       // Two agents writing one conversation would garble it.
       const [open] = job.chat.lead ? await openElsewhere(path.join(os.homedir(), '.claude'), { leads: [job.chat.lead] }) : [];
       if (open) throw Object.assign(new Error(`its chat is open in a running agent (pid ${open.pid})`), { exitCode: 4 });
-      console.log(JSON.stringify(launchRecord(job, run ? runMessage(job) : null)));
+      const { agentShell } = loadConfig();
+      console.log(JSON.stringify(launchRecord(job, run ? runMessage(job) : null, agentShell)));
     } else if (command === 'delete') {
       const { id, name } = await named();
       await deleteJob(dir, id);

@@ -38,7 +38,7 @@ import { linksIn, localPath, pictureIn, picturesIn, rememberLinks, servable } fr
 import { watchDocument, watchFileChanges } from './filewatch.mjs';
 import { actionArgs, closeArgs, closeItems, confirmClose, effortArgs, fromBoardPage, jobChat, messageArgs, seenArgs } from './actions.mjs';
 import { slug, taskPlan } from './newtask.mjs';
-import { loadConfig, pageConfig } from './config.mjs';
+import { agentRole, hcCommand, loadConfig, pageConfig } from './config.mjs';
 import { CHANGES, deleteJob, describeRepeat, jobFields, jobsDir, listJobs, markJobs, newChat, newJob, nextOf, ownsChat, publicJob, saveJob, updateJob } from './jobs.mjs';
 import { jobRunner } from './jobrun.mjs';
 import { askedFor, CHANGES as TRIGGER_CHANGES, deleteTrigger, listTriggers, matchFields, newTrigger, publicTrigger, readMailState, requestFor, saveTrigger, titleOf, triggersDir, updateTrigger } from './triggers.mjs';
@@ -56,7 +56,7 @@ const overlord = path.join(scripts, 'overlord.sh');
 const source = process.env.OVERLORD_SOURCE || scripts;
 const web = path.join(here, 'web');
 const built = path.join(web, 'dist');
-const hc = process.env.HC || 'hc';
+const hc = hcCommand();
 let config;
 try {
   config = loadConfig();
@@ -284,7 +284,7 @@ async function withLatest(row, overlord = false) {
   const agent = await waiting(row);
   return {
     ...agent,
-    role: 'Agent',
+    role: agentRole(agent.folder, config.agentRoles),
     ...(await repliesOf(agent, overlord)),
     // Woken from a snooze, and the user hasn't opened its tab since.
     snooze_ended: agent.woke_turn != null && agent.woke_turn === agent.turn && agent.unseen,
@@ -1373,7 +1373,7 @@ async function newTask(req, res) {
     reply(res, body.preview === true ? 200 : 400, { error: error.message });
     return;
   }
-  const shown = { kind: plan.kind, agent: plan.agent, cwd: shortPath(plan.cwd), create: plan.create, tab: plan.tab, name: plan.name, at: plan.at };
+  const shown = { kind: plan.kind, agent: plan.agent, cwd: shortPath(plan.cwd, context.repos), create: plan.create, tab: plan.tab, name: plan.name, at: plan.at };
   if (body.preview === true) {
     reply(res, 200, shown);
     return;
@@ -1484,9 +1484,10 @@ async function addJob(body, now) {
   const priority = how === 'same' ? fleet.priority : body.at ?? (fleet ? fleet.priority + 1 : 1);
   if (!Number.isInteger(priority) || priority < 1 || priority > last) throw new Error(`Choose a priority from 1 to ${last}.`);
   const name = typeof body.name === 'string' ? body.name : '';
-  let chat;
+  let chat, repoPath;
   if (how === 'new') {
     const { today, repos, occupied } = await taskContext();
+    repoPath = repos;
     chat = newChat({ name, agent: body.agent }, { repos, today, occupied });
   } else {
     chat = {
@@ -1503,7 +1504,7 @@ async function addJob(body, now) {
   const job = newJob(body, chat, { now, priority });
   // Only a chat of its own has a folder made for it, where attached files go.
   const files = how === 'new' ? await heldFiles(heldDir(), body.files) : [];
-  const shown = { ...publicJob(job), cwd: shortPath(job.chat.cwd) };
+  const shown = { ...publicJob(job), cwd: shortPath(job.chat.cwd, repoPath) };
   if (body.preview === true) return shown;
   if (how === 'new') await mkdir(chat.cwd, { recursive: true });
   if (files.length) job.message = withFiles(job.message, await placeHeld(files, chat.cwd));
@@ -1513,7 +1514,12 @@ async function addJob(body, now) {
   return shown;
 }
 
-const shortPath = (folder) => folder.startsWith(os.homedir() + path.sep) ? `~${folder.slice(os.homedir().length)}` : folder;
+function shortPath(folder, repoPath) {
+  // Planning uses real paths for matching. Show the configured alias if the
+  // repos root is a symlink.
+  const shown = repoPath ? path.join(config.repos, path.relative(repoPath, folder)) : folder;
+  return shown.startsWith(os.homedir() + path.sep) ? `~${shown.slice(os.homedir().length)}` : shown;
+}
 
 // Type the user's message into the overlord's terminal: POST /api/message.
 async function sendMessage(req, res) {

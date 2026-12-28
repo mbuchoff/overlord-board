@@ -28,7 +28,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-hc="$(command -v "${HC:-hc}" || printf '%s' "$HOME/.local/bin/hc")"
+hc="$(command -v "${HC:-hc}" || printf '%s' "${HC:-$HOME/.local/bin/hc}")"
 self="${HC_TERMINAL_ID:-}"
 
 die() {
@@ -111,7 +111,7 @@ now_ms() { printf '%s000\n' "$(date +%s)"; }
 cmd_roster() {
   local json=false
   [[ "${1:-}" == "--json" ]] && json=true
-  local data repos
+  local data repos real_repos
   data="$(layout | jq -c '.value' | lib 'roster($space; $self; $facts; $now)' -c \
     --arg space "$(space_id)" --arg self "$self" --argjson facts "$(facts)" --argjson now "$(now_ms)")"
   if $json; then
@@ -119,18 +119,19 @@ cmd_roster() {
     return
   fi
   repos="$(config_value repos)" || return
+  real_repos="$(cd "$repos" 2>/dev/null && pwd -P)" || real_repos="$repos"
   # macOS column merges empty fields, so every cell gets a value.
   local helpers='
     def since: if . == null then "-" elif . < 60 then "\(.)m" elif . < 2880 then "\(. / 60 | floor)h" else "\(. / 1440 | floor)d" end;
-    def short: if . == null then "-" else ltrimstr($repos) end;'
-  jq -r --arg repos "${repos%/}/" "$helpers"'
+    def short: if . == null then "-" else ltrimstr($repos) | ltrimstr($real_repos) end;'
+  jq -r --arg repos "${repos%/}/" --arg real_repos "${real_repos%/}/" "$helpers"'
     (["#", "FLEET", "AGENT", "STATE", "FOR", "UNSEEN", "URGENT", "WORKERS", "FOLDER"] | @tsv),
     (.tabs[] | . as $t | .agents[] | [
         $t.priority, (if ($t.tab // "") == "" then "(unnamed)" else $t.tab end), "\(.address) \(.app // "-")", .state, (.for_minutes | since),
         (if .unseen then "yes" else "-" end), (if $t.urgent then "yes" else "-" end), $t.workers, (.folder | short)] | @tsv)' <<<"$data" | column -t -s $'\t'
   if jq -e '.outside != []' <<<"$data" >/dev/null; then
     printf '\nOutside any tab:\n'
-    jq -r --arg repos "${repos%/}/" "$helpers"'
+    jq -r --arg repos "${repos%/}/" --arg real_repos "${real_repos%/}/" "$helpers"'
       (["KIND", "TERMINAL", "STATE", "FOR", "FOLDER"] | @tsv),
       (.outside[] | [(if .agent then "agent" else "program" end), "\(.address) \(.name // .app // "-")",
         .state, (.for_minutes | since), (.folder | short)] | @tsv)' <<<"$data" | column -t -s $'\t'
@@ -188,9 +189,12 @@ cmd_spawn() {
   # hc starts programs with the herdr-core server's environment, which has no
   # locale and no ~/.local/bin; give the agent the caller's so it can run hc.
   local launch=(env "PATH=$(dirname "$hc"):$PATH" "LANG=${LANG:-C.UTF-8}" "LC_ALL=${LC_ALL:-${LANG:-C.UTF-8}}")
-  local agent_shell="${OVERLORD_AGENT_SHELL:-}"
-  [[ -z "$agent_shell" || -x "$agent_shell" ]] || die "no such shell: $agent_shell"
-  [[ "$kind" == claude && -n "$agent_shell" ]] && launch+=("CLAUDE_CODE_SHELL=$agent_shell")
+  if [[ "$kind" == claude ]]; then
+    local agent_shell
+    agent_shell="$(config_value agent-shell)" || return
+    [[ -z "$agent_shell" || ( -f "$agent_shell" && -x "$agent_shell" ) ]] || die "no executable shell: $agent_shell"
+    [[ -z "$agent_shell" ]] || launch+=("CLAUDE_CODE_SHELL=$agent_shell")
+  fi
   if [[ -n "$resume_script" && -x "$cwd/$resume_script" ]]; then
     launch+=("$cwd/$resume_script")
     [[ -n "$task" ]] && launch+=("$task")
