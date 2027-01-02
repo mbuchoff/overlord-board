@@ -17,6 +17,14 @@ test('a fleet waits only for a program that runs, or an agent\'s background task
   assert.equal(standingFrom(background, form({ by: 't1' })).by, 't1');
 });
 
+test('A standing report that omits the dependency can use the only known background task', () => {
+  const background = agent('t1', 'done', { background: 'Checking the glaze samples' });
+  const facts = factsOf(fleet([background]));
+  assert.equal(standingFrom(facts, form({})).by, 't1');
+  const several = factsOf(fleet([background, { ...background, address: 't2' }]));
+  assert.equal(standingFrom(several, form({})).by, null);
+});
+
 test('the model can\'t call a fleet done while an agent works, nor working when none does', () => {
   const busy = factsOf(fleet([agent('t1', 'done')], [agent('t2', 'working')]));
   assert.equal(standingFrom(busy, form({ line: 'Done: shipped', state: 'finished' })), null);
@@ -132,8 +140,8 @@ test('a fleet can wait for another fleet, while that one goes on without the use
   const waits = (other) => waitsFor({ ...one, standing }, other ? [{ ...one, standing }, other] : [one])?.name ?? null;
   const watching = (fields) => fleet([agent('t2', 'done')], [program('t9', 'watch')], { id: 'two', name: 'garden-2', standing: { state: 'waiting', by: 't9' }, ...fields });
   assert.equal(waits(two('working')), 'garden-2');
-  // Stopped itself, until a time or a watcher ends.
-  assert.equal(waits(two('done', { standing: { state: 'person' } })), 'garden-2');
+  // A watcher keeps going. A person or the passage of time does not count as running work.
+  assert.equal(waits(two('done', { standing: { state: 'person' } })), null);
   assert.equal(waits(watching()), 'garden-2');
   // Snoozing hides a fleet from the user; it still goes on.
   assert.equal(waits(watching({ name: '...9am, garden-2', snooze: { until: 5, name: 'garden-2' } })), 'garden-2');

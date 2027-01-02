@@ -7,12 +7,14 @@ import { Button } from '@/components/ui/button';
 // it's a labelled button; in the Fleets table, a bell by the fleet's name.
 // Pressed again, it takes the fleet off, as "Got it" does (`canTakeOff`); one
 // that's blocked or failed stays until its agent moves on.
-export function AddToNeeds({ fleet, name, inNeeds, canTakeOff, onAdd, onRemove, compact = false }) {
+export function AddToNeeds({ fleet, name, inNeeds, canTakeOff, nothingRunning, onAdd, onRemove, compact = false }) {
   if (!onAdd || !fleet.id || fleet.suspended || !fleet.agents.length) return null;
   const snoozed = Boolean(fleet.snooze);
   const inTitle = canTakeOff
     ? 'In "Needs you". Press to take it off, like Got it.'
-    : 'In "Needs you" until its agent is no longer blocked or failed';
+    : nothingRunning
+      ? 'In "Needs you". Reply, snooze or close the fleet to take it off.'
+      : 'In "Needs you" until its agent is no longer blocked or failed';
   if (compact) {
     if (snoozed) return null;
     if (inNeeds && canTakeOff) {

@@ -1,38 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { cn, dialogClass, fieldClass } from '@/lib/utils';
 import { daysToMonday, localMinute, nineAm, post, snoozedUntil } from './format.js';
 
-// "Close it while snoozed": suspend the fleet instead, so its agents end now
-// and their conversations reopen when it wakes. Only a quiet fleet of Claude
-// and Codex leads can be; the server checks again.
-function SuspendChoice({ fleet, checked, onChange }) {
-  const leads = fleet.agents;
-  const why = leads.some((a) => a.app !== 'claude-code' && a.app !== 'codex')
-    ? 'Only Claude and Codex agents can be closed and resumed.'
-    : [...leads, ...(fleet.worker_rows ?? [])].some((a) => a.state === 'working' || a.state === 'blocked')
-      ? "Something in it is working or waiting on you: close it once it's quiet."
-      : null;
-  return (
-    <label className={cn('mt-3 mb-1 flex items-start gap-2.5 text-sm', why ? 'cursor-default opacity-60' : 'cursor-pointer')}>
-      <Checkbox className="mt-0.5" checked={checked && !why} disabled={Boolean(why)} onCheckedChange={(on) => onChange(on === true)} />
-      <span>
-        Close it while snoozed
-        <span className="mt-0.5 block max-w-[46ch] text-xs text-muted-foreground">{why ?? "Ends its agents now, and reopens their conversations in a new tab, at this priority, when it wakes. Workers and services it started don't come back."}</span>
-      </span>
-    </label>
-  );
-}
-
 // Snooze, re-snooze or wake one fleet. The server checks every request; the
 // board's stream then shows the renamed fleet.
-export function SnoozeDialog({ fleet, onClose }) {
+export function SnoozeDialog({ fleet, onClose, onSnoozed }) {
   const dialog = useRef(null);
   const [custom, setCustom] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const [suspend, setSuspend] = useState(false);
 
   useEffect(() => {
     const d = dialog.current;
@@ -40,7 +17,6 @@ export function SnoozeDialog({ fleet, onClose }) {
       setCustom(localMinute(new Date(Date.now() + 60 * 60_000)));
       setBusy(false);
       setError(null);
-      setSuspend(false);
       d.showModal();
     } else if (!fleet && d.open) {
       d.close();
@@ -51,17 +27,19 @@ export function SnoozeDialog({ fleet, onClose }) {
     setBusy(true);
     setError(null);
     try {
-      await post(`/api/${action}`, { address: fleet.agents[0].address, ...body, ...(action === 'snooze' && suspend ? { suspend: true } : {}) });
-      onClose();
+      await post(`/api/${action}`, { address: fleet.agents[0].address, ...body });
     } catch (e) {
       setError(e.message);
       setBusy(false);
+      return;
     }
+    if (action === 'snooze') await Promise.resolve(onSnoozed(fleet)).catch(() => {});
+    onClose();
   }
 
   const name = fleet ? (fleet.snooze ? fleet.snooze.name : fleet.name) : '';
   return (
-    <dialog ref={dialog} onClose={onClose} className={dialogClass}>
+    <dialog ref={dialog} onClose={onClose} onCancel={(event) => { if (busy) event.preventDefault(); }} className={dialogClass}>
       {fleet && (
         <>
           <h2 className="text-lg font-semibold">Snooze "{name}"</h2>
@@ -70,13 +48,12 @@ export function SnoozeDialog({ fleet, onClose }) {
               ? `It is ${snoozedUntil(fleet.snooze.until)}. Pick a new time, or wake it now.`
               : 'It keeps its place. Its tab name shows when it wakes.'}
           </p>
-          <SuspendChoice fleet={fleet} checked={suspend} onChange={setSuspend} />
           <div className="my-4 grid grid-cols-2 gap-2">
             <Button variant="outline" disabled={busy} onClick={() => act('snooze', { for: '1h' })}>1 hour</Button>
             <Button variant="outline" disabled={busy} onClick={() => act('snooze', { for: '3h' })}>3 hours</Button>
             <Button variant="outline" disabled={busy} onClick={() => act('snooze', { until: nineAm(1) })}>Tomorrow 9 AM</Button>
             <Button variant="outline" disabled={busy} onClick={() => act('snooze', { until: nineAm(daysToMonday()) })}>Monday 9 AM</Button>
-            <Button variant="outline" disabled={busy} onClick={() => act('snooze', { indefinitely: true })}>{suspend ? 'Until I resume it' : 'Until I wake it'}</Button>
+            <Button variant="outline" disabled={busy} onClick={() => act('snooze', { indefinitely: true })}>Until I wake it</Button>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <label htmlFor="sz-custom" className="text-muted-foreground">Or until</label>
@@ -88,7 +65,7 @@ export function SnoozeDialog({ fleet, onClose }) {
             {fleet.snooze ? (
               <Button disabled={busy} onClick={() => act('wake', {})}>Wake now</Button>
             ) : <span />}
-            <Button variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
           </div>
         </>
       )}

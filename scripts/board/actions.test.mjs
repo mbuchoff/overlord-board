@@ -161,10 +161,10 @@ test('pressing "Got it" on a lead marks its latest answer seen, as opening its t
   assert.throws(() => seenArgs({ address: 't8' }, answered), /not one of your fleets/);
 });
 
-test('"Close it while snoozed" suspends the fleet of the lead it names, until a time or until resumed', () => {
-  assert.deepEqual(actionArgs('snooze', { address: 't1', for: '3h', suspend: true }, board), ['suspend', 't1', '--for', '3h']);
-  assert.deepEqual(actionArgs('snooze', { address: 't3', until: '2026-12-17T09:00', suspend: true }, board), ['suspend', 't3', '--until', '2026-12-17 09:00']);
-  assert.deepEqual(actionArgs('snooze', { address: 't1', indefinitely: true, suspend: true }, board), ['suspend', 't1']);
+test('Snoozing from an older page keeps the fleet open for each wake option', () => {
+  assert.deepEqual(actionArgs('snooze', { address: 't1', for: '3h', suspend: true }, board), ['snooze', 't1', '--for', '3h']);
+  assert.deepEqual(actionArgs('snooze', { address: 't3', until: '2026-12-17T09:00', suspend: true }, board), ['snooze', 't3', '--until', '2026-12-17 09:00']);
+  assert.deepEqual(actionArgs('snooze', { address: 't1', indefinitely: true, suspend: true }, board), ['snooze', 't1', '--indefinitely']);
   assert.throws(() => actionArgs('snooze', { address: 't0', indefinitely: true, suspend: true }, board), /overlord's own/);
 });
 

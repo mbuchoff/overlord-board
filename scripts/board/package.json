@@ -6,7 +6,8 @@
   "scripts": {
     "test": "node --test",
     "build": "node build.mjs",
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "test:page": "node page-tests/run.mjs"
   },
   "dependencies": {
     "@formkit/auto-animate": "^0.11.0",
@@ -24,5 +25,8 @@
     "tailwindcss": "^4.3.5",
     "tw-animate-css": "^1.5.0",
     "vite": "^8.4.4"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
   }
 }

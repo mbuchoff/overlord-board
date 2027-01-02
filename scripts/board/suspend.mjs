@@ -8,9 +8,10 @@
 // named after its old tab id. It holds no environment and no secrets.
 //
 // Run directly, for overlord.sh:
-//   node suspend.mjs save <tab id> "<tab name>" <priority> <45m|3h|2d|YYYY-MM-DD [HH:MM]|never>
+//   node suspend.mjs save <tab id> "<tab name>" <priority> <wake|never> [recovery JSON]
 //       with the leads' `hc get --json` facts as a JSON array on stdin
-//   node suspend.mjs show <id or name> | resumable <id or name> [--wake] | remove <id> | list
+//   node suspend.mjs show <id or name> | exact <id> [--if-present] | lockfile <id>
+//   node suspend.mjs resumable <id> [--wake] | recovery <id> <JSON or null> | remove <id> | list
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { open, readdir, readFile, rename, rm, stat, writeFile, mkdir } from 'node:fs/promises';
@@ -172,10 +173,14 @@ export async function leadRecord(facts) {
 }
 
 // Keep a suspended fleet. Its name loses any snooze mark.
-export async function saveSuspended(dir, { id, name, priority, wake, leads }, now = Date.now()) {
-  const record = { version: 1, id, name: readSnooze(name)?.name ?? name, priority, wake, suspended_at: now, leads };
+export async function saveSuspended(dir, { id, name, priority, wake, leads, recovery }, now = Date.now()) {
+  return writeSuspended(dir, { version: 1, id, name: readSnooze(name)?.name ?? name, priority, wake, suspended_at: now, leads,
+    ...(recovery && { recovery }) });
+}
+
+async function writeSuspended(dir, record) {
   await mkdir(dir, { recursive: true });
-  const file = path.join(dir, `${id}.json`);
+  const file = path.join(dir, `${record.id}.json`);
   await writeFile(`${file}.tmp`, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
   await rename(`${file}.tmp`, file);
   return record;
@@ -243,6 +248,22 @@ export async function findSuspended(dir, key) {
   return (await listSuspended(dir)).find((r) => r.id === key || r.name === key) ?? null;
 }
 
+async function exactSuspended(dir, id) {
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`not a suspended fleet's id: ${id}`);
+  try {
+    const record = JSON.parse(await readFile(path.join(dir, `${id}.json`), 'utf8'));
+    if (record?.id !== id || !Array.isArray(record.leads) || record.leads.length === 0) {
+      throw new Error(`invalid suspension record for ${id}`);
+    }
+    return record;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const missing = new Error(`no suspended fleet ${id}`);
+    missing.exitCode = 3;
+    throw missing;
+  }
+}
+
 async function stdinJson() {
   let text = '';
   for await (const chunk of process.stdin) text += chunk;
@@ -254,12 +275,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   const [command, ...args] = process.argv.slice(2);
   const dir = suspendedDir();
   try {
-    if (command === 'save' && args.length === 4) {
-      const [id, name, priority, spec] = args;
+    if (command === 'save' && (args.length === 4 || args.length === 5)) {
+      const [id, name, priority, spec, recovery] = args;
       const leads = await Promise.all((await stdinJson()).map(leadRecord));
       if (!leads.length) throw new Error('that fleet has no lead to resume');
       const wake = spec === 'never' ? null : wakeTime(spec);
-      console.log(JSON.stringify(await saveSuspended(dir, { id, name, priority: Number(priority), wake, leads })));
+      console.log(JSON.stringify(await saveSuspended(dir, { id, name, priority: Number(priority), wake, leads,
+        recovery: recovery && JSON.parse(recovery) })));
     } else if (command === 'show' && args.length === 1) {
       const record = await findSuspended(dir, args[0]);
       if (!record) {
@@ -267,19 +289,33 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
         process.exit(3);
       }
       console.log(JSON.stringify(record));
-    } else if (command === 'resumable' && (args.length === 1 || (args.length === 2 && args[1] === '--wake'))) {
-      const record = await findSuspended(dir, args[0]);
-      if (!record) {
-        console.error(`no suspended fleet ${args[0]}`);
-        process.exit(3);
+    } else if (command === 'lockfile' && args.length === 1) {
+      const [id] = args;
+      if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`not a suspended fleet's id: ${id}`);
+      await mkdir(dir, { recursive: true });
+      console.log(path.join(dir, `${id}.lock`));
+    } else if (command === 'exact' && (args.length === 1 || (args.length === 2 && args[1] === '--if-present'))) {
+      try {
+        console.log(JSON.stringify(await exactSuspended(dir, args[0])));
+      } catch (error) {
+        if (error.exitCode !== 3 || args[1] !== '--if-present') throw error;
+        process.exitCode = 3;
       }
+    } else if (command === 'recovery' && args.length === 2) {
+      const { recovery: previous, ...record } = await exactSuspended(dir, args[0]);
+      const recovery = JSON.parse(args[1]);
+      await writeSuspended(dir, recovery ? { ...record, recovery } : record);
+    } else if (command === 'resumable' && (args.length === 1 || (args.length === 2 && args[1] === '--wake'))) {
+      const record = await exactSuspended(dir, args[0]);
       console.log(JSON.stringify(await resumable(record, { waking: args[1] === '--wake' })));
     } else if (command === 'remove' && args.length === 1) {
       await removeSuspended(dir, args[0]);
     } else if (command === 'list') {
       console.log(JSON.stringify(await listSuspended(dir)));
     } else {
-      console.error('usage: node suspend.mjs save <tab id> "<tab name>" <priority> <wake|never> | show <id or name> | resumable <id or name> [--wake] | remove <id> | list');
+      console.error('usage: node suspend.mjs save <id> "<name>" <priority> <wake|never> [recovery JSON]\n' +
+        '       node suspend.mjs show <id or name> | exact <id> [--if-present] | lockfile <id>\n' +
+        '       node suspend.mjs resumable <id> [--wake] | recovery <id> <JSON or null> | remove <id> | list');
       process.exit(2);
     }
   } catch (error) {

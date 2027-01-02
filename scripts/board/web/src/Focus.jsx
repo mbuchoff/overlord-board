@@ -12,7 +12,9 @@ import { PromptAnswer } from './PromptAnswer.jsx';
 import { Conversation } from './Conversation.jsx';
 import { LABEL, TONE } from './NeedsYou.jsx';
 import { fleetName } from './FleetTable.jsx';
-import { afterDealt, afterReorder, afterShowing, afterSkip, ANSWER_WAIT_MS, awaitingAnswer, canGotIt, canMarkUnneeded, focusCompletion, focusEntry, followIdle, idleAfterAnswer, reopened, START, stayingWith, waitEnds, waitingKey, withoutQuestion } from './question.js';
+import { atDeadline } from './deliveries.js';
+import { ANSWER_WAIT_MS, awaitingAnswer, focusFrame, START, waitEnds } from './focus.js';
+import { canGotIt, canMarkUnneeded, withoutQuestion } from './question.js';
 import { GotIt } from './Question.jsx';
 import { GOT_IT_GUARD_MS } from './answered.js';
 import { CloseFleetButton } from './CloseDialog.jsx';
@@ -22,7 +24,6 @@ import { UrgentToggle } from './Urgent.jsx';
 import { agoText, canRename, isAgent, kindOf } from './format.js';
 import { waitForPause } from './hold.js';
 import { useNow } from './useBoard.js';
-import { spinnerOf } from './working.js';
 
 const exit = () => {
   location.hash = '#/';
@@ -49,8 +50,8 @@ function useStay() {
 }
 
 // The entries the user skipped, kept for this tab, so a reload (the board
-// reloads itself for a new version) or a visit to another page doesn't bring
-// them back ahead of the rest.
+// reloads itself for a new version) doesn't bring them back ahead of the rest.
+// Leaving focus mode forgets them: it starts from the top the next time.
 const SKIPS = 'focus-skips';
 
 function loadSkips() {
@@ -61,7 +62,7 @@ function loadSkips() {
   }
 }
 
-// Focus mode: "Needs you" and then fleets with nothing running, one entry at
+// Focus mode: "Needs you" one entry at
 // a time. If Got it leaves a fleet with nothing running, that card stays
 // open so the user can message, snooze, close, or skip it.
 // After a message sent here it first waits up to 30 seconds for the answer: if
@@ -73,125 +74,107 @@ function loadSkips() {
 // fleet snoozes or closes.
 // A fleet marked urgent takes over from any of these as soon as its agent is
 // ready for the user, and then focus goes back to where they were.
-export function FocusView({ round, showMenu, fleets, loaded, sent, now, onGotIt, onReplying, onReplyFailed, onCloseFleet, onSnooze, onUrgent }) {
+export function FocusView({ handledFleet, round, showMenu, fleets, loaded, now, onGotIt, onReplying, onCloseFleet, onSnooze, onUrgent }) {
   // Where the user is (`current`), the entry on the page (`shown`, the same
-  // unless an urgent one took over), and the ones they skipped (question.js).
+  // unless an urgent one took over), and the ones they skipped (focus.js).
   const [place, setPlace] = useState(START);
-  const [done, setDone] = useState(() => new Set());
   const [stay, setStay] = useStay();
   const [writingAt, setWritingAt] = useState(null);
   const open = useRef([]);
   const finishing = useRef(new Map());
+  const allSkipped = useRef(false);
   // The agent the user just sent a message, while focus waits for its answer:
-  // { address, until, replyAt }, and `over` once the time is up, for the one
+  // { address, until }, and `over` once the time is up, for the one
   // render that brings up the next entry.
   const [wait, setWait] = useState(null);
-  const pending = wait && !wait.over ? awaitingAnswer(round, fleets, wait.address) : null;
-  const idleAnswer = idleAfterAnswer(round, pending, wait?.replyAt);
-  const awaited = idleAnswer ? null : pending;
+  const awaited = wait ? awaitingAnswer(round, fleets, wait.address) : null;
   const waits = Boolean(awaited);
-  const ends = waits ? waitEnds({ ...wait, writing: writingAt === wait.address }, awaited) : null;
+  const ends = waits && !wait.over ? waitEnds({ ...wait, writing: writingAt === wait.address }, awaited) : null;
   useEffect(() => {
-    if (wait && !waits) setWait(null);
+    if (wait && (!waits || wait.over)) setWait(null);
   }, [wait, waits]);
   useEffect(() => {
     if (ends == null) return undefined;
-    const timer = setTimeout(() => setWait((w) => w && { ...w, over: true }), ends - Date.now());
-    return () => clearTimeout(timer);
+    return atDeadline(ends, () => setWait((w) => w && { ...w, over: true }));
   }, [ends]);
-  const order = fleets.map((f) => f.id);
-  const [seenOrder, setSeenOrder] = useState(order);
-  // Set while rendering, so the entry it moves away from doesn't flash.
-  if (order.join(' ') !== seenOrder.join(' ')) {
-    setSeenOrder(order);
-    setPlace(afterReorder(place, round, fleets, seenOrder, awaited));
-  }
-  // The skips it had are back once "Needs you" is loaded, before anything
-  // shows, so a skipped entry doesn't flash. After the reorder above, which
-  // the fleets' first arrival looks like.
-  const [ready, setReady] = useState(false);
-  if (loaded && !ready) {
-    setReady(true);
-    setPlace(reopened(loadSkips(), round));
-  }
-  const { skipped, skippedUrgent } = place;
-  useEffect(() => {
-    if (ready) sessionStorage.setItem(SKIPS, JSON.stringify({ skipped, skippedUrgent }));
-  }, [ready, skipped, skippedUrgent]);
-  const pinned = stayingWith(round, fleets, stay);
-  const previous = open.current[0];
-  const previousAddress = previous?.agent.address;
-  // If an idle fleet starts work, keep its editor mounted while it has a
-  // draft. Once the draft is cleared, the next card comes up held.
-  const formerIdle = previous?.why === 'idle' || previous?.why === 'editing';
-  const goneIdle = formerIdle && !round.some((n) => n.agent.address === previousAddress)
-    ? stayingWith([], fleets, previousAddress)
-    : null;
-  const draft = goneIdle && writingAt === previousAddress && (place.tookOver ? place.shown : place.current) === previousAddress
-    ? { ...goneIdle, why: 'editing' }
-    : null;
-  const held = awaited ?? draft;
-  const nextPlace = followIdle(place, open.current, round, pinned, held);
-  const { need, interrupted } = focusEntry(round, nextPlace, pinned, held);
+  const seenOrder = useRef(null);
+  const loadedSkips = useRef(false);
+  const handled = useRef(handledFleet);
+  const sentHandled = useRef(null);
+  const recovery = useRef(null);
+  const activeWriter = useRef(null);
+  const [delivered, setDelivered] = useState(null);
+  const sentFinished = delivered && delivered !== sentHandled.current &&
+    (wait?.request !== delivered.request || wait.over || !awaited);
+  const actions = [];
+  if (handledFleet && handledFleet !== handled.current) actions.push({ ...handledFleet, afterCard: true });
+  if (sentFinished) actions.push({ id: delivered.id, afterCard: stay != null });
+  const frame = focusFrame({
+    place, round, fleets, stay, wait, writingAt, open: open.current, finishing: finishing.current,
+    handled: actions, seenOrder: seenOrder.current, savedSkips: loaded && !loadedSkips.current ? loadSkips() : undefined,
+    allSkipped: allSkipped.current, recovering: recovery.current,
+  });
+  const { pinned, need, interrupted, cameUp, next, waitsHere, idleInFleet, afterMovingOn } = frame;
   const address = need?.agent.address ?? null;
-  const cameUp = Boolean(interrupted || wait?.over ||
-    (goneIdle && address !== previousAddress && spinnerOf(goneIdle.fleet, undefined, fleets)));
-  // Snoozing or closing the fleet ends Stay.
+  // Not on reload, which runs no cleanup, nor during StrictMode setup.
+  useEffect(() => () => {
+    if (location.hash !== '#/focus') {
+      sessionStorage.removeItem(SKIPS);
+      sessionStorage.removeItem(STAY);
+    }
+  }, []);
   useEffect(() => {
     if (loaded && stay && !pinned) setStay(null);
   }, [loaded, stay, pinned]);
-  // The count updates when an entry is dealt with. Skipped urgent entries wait
-  // until that card leaves the page, even if it has changed to an idle card.
   useLayoutEffect(() => {
-    const here = [need, interrupted].filter(Boolean);
-    const completion = focusCompletion(open.current, round, here, finishing.current);
-    finishing.current = completion.finishing;
-    const { completed, left } = completion;
-    const newlyDone = completed.map(waitingKey).filter((key) => !done.has(key));
-    if (newlyDone.length) setDone(new Set([...done, ...newlyDone]));
-    // Set only when it changes: React keeps an update that changes nothing and
-    // runs it again later, which would undo a place set while rendering, such
-    // as the skips brought back above.
-    const next = left.length
-      ? afterDealt(nextPlace, left, round, pinned, held)
-      : afterShowing(nextPlace, need, interrupted);
-    if (next.current !== place.current || next.shown !== place.shown || next.tookOver !== place.tookOver ||
-      next.skipped !== place.skipped || next.skippedUrgent !== place.skippedUrgent) setPlace(next);
-    open.current = here;
-  });
-  const waitsHere = need?.why === 'sent';
-  const idleInFleet = need && round.find((n) => n.why === 'idle' && n.fleet.id === need.fleet.id);
-  const skip = () => {
-    // The user already dealt with this one: only the wait ends.
-    if (waitsHere) {
-      setWait(null);
-      if (idleInFleet) setPlace(afterSkip(place, idleInFleet, interrupted));
-      return;
+    if (loaded) {
+      loadedSkips.current = true;
+      sessionStorage.setItem(SKIPS, JSON.stringify({ version: 1, skipped: frame.place.skipped, skippedUrgent: frame.place.skippedUrgent }));
     }
+    seenOrder.current = frame.order;
+    finishing.current = frame.finishing;
+    if (frame.place.current !== place.current || frame.place.shown !== place.shown ||
+      frame.place.tookOver !== place.tookOver || frame.place.skipped !== place.skipped ||
+      frame.place.skippedUrgent !== place.skippedUrgent) setPlace(frame.place);
+    open.current = frame.here;
+    allSkipped.current = loaded && !need && round.length > 0;
+    handled.current = handledFleet;
+    if (sentFinished) sentHandled.current = delivered;
+    recovery.current = null;
+  });
+  const skip = () => {
+    if (waitsHere) setWait(null);
     if (!interrupted) setStay(null);
-    setPlace(afterSkip(place, (need.why === 'idle' && idleInFleet) || need, interrupted));
+    setPlace(afterMovingOn);
   };
-  // Skip for now is offered while there's another entry to go to, and Move on
-  // now during any wait.
-  const others = round.filter((n) => n.agent.address !== address && !(need?.why === 'idle' && n === idleInFleet));
-  const canSkip = waitsHere || Boolean(interrupted) || others.length > 0;
+  const others = round.filter((entry) => entry.agent.address !== address && entry !== idleInFleet);
   const staying = Boolean(pinned) && stay === address;
   const onStay = () => {
     setStay(staying ? null : address);
     if (waitsHere) setWait(null);
   };
   // A message sent to the agent the user stays with needs no wait.
-  const onSent = () => !staying && setWait({ address, until: Date.now() + ANSWER_WAIT_MS, replyAt: need.agent.reply?.at });
-  const replyFailed = (agent, key) => {
-    setWait((waiting) => waiting?.address === agent.address ? null : waiting);
-    onReplyFailed(agent, key);
+  const onSent = (request) => !staying && setWait({ address, request, until: Date.now() + ANSWER_WAIT_MS });
+  const recover = (agent) => {
+    const editor = document.activeElement;
+    const otherEditor = editor?.matches('textarea, input, [contenteditable="true"]') &&
+      ((open.current[0]?.agent.address !== agent.address && editor.value?.trim()) || !editor.closest('main.focus'));
+    if ((activeWriter.current && activeWriter.current !== agent.address) || otherEditor) return;
+    recovery.current = agent.address;
+    setPlace((current) => ({ ...current, current: agent.address, shown: agent.address, tookOver: false }));
   };
-  const onWriting = useCallback((writing) => setWritingAt((old) => writing ? address : old === address ? null : old), [address]);
-  // Got it can change the controls under the pointer before the second click.
+  const replyFailed = (agent, request) => {
+    setWait((waiting) => waiting?.request === request ? null : waiting);
+    recover(agent);
+  };
+  const onWriting = useCallback((writing) => {
+    activeWriter.current = writing ? address : null;
+    setWritingAt(activeWriter.current);
+  }, [address]);
   const lastAcknowledgment = useRef(null);
-  const acknowledge = (event, ...args) => {
+  const acknowledge = async (event, agent, key, mark) => {
     if (event.detail) lastAcknowledgment.current = { at: Date.now(), x: event.clientX, y: event.clientY };
-    onGotIt(...args);
+    if (await onGotIt(agent, key, mark) === false) recover(agent);
   };
   const guardAcknowledgment = (event) => {
     const last = lastAcknowledgment.current;
@@ -202,7 +185,7 @@ export function FocusView({ round, showMenu, fleets, loaded, sent, now, onGotIt,
     }
   };
   const idle = round.filter((n) => n.why === 'idle').length;
-  const needs = round.length - idle;
+  const needs = round.length;
   const waiting = others.length;
   return (
     <main className="focus mx-auto grid max-w-4xl gap-4" onClickCapture={guardAcknowledgment}>
@@ -212,7 +195,6 @@ export function FocusView({ round, showMenu, fleets, loaded, sent, now, onGotIt,
           <p className="mt-1.5 text-sm text-muted-foreground">
             {`${needs} ${needs === 1 ? 'needs' : 'need'} you`}
             {idle > 0 && ` · ${idle} with nothing running`}
-            {done.size > 0 && ` · ${done.size} dealt with`}
             {staying ? ` · staying with ${address}${waiting ? `, ${waiting} waiting` : ''}` : ''}
           </p>
         </div>
@@ -225,14 +207,17 @@ export function FocusView({ round, showMenu, fleets, loaded, sent, now, onGotIt,
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : need ? (
         <>
-          <FocusCard key={address} need={need} sent={sent} now={now} onGotIt={acknowledge} onReplying={onReplying} onReplyFailed={replyFailed} onSent={onSent} onWriting={onWriting} ends={ends} cameUp={cameUp} onSkip={canSkip ? skip : null} staying={staying} onStay={onStay} onCloseFleet={onCloseFleet} onSnooze={onSnooze} interrupted={interrupted} onUrgent={onUrgent} />
+          <FocusCard key={address} need={need} now={now} onGotIt={acknowledge} onReplying={onReplying} onSent={onSent} onSendCompleted={setDelivered} onSendFailed={replyFailed} onWriting={onWriting} ends={ends} cameUp={cameUp} onSkip={skip} staying={staying} onStay={onStay} onCloseFleet={onCloseFleet} onSnooze={onSnooze} next={next} goesBack={next && next.agent.address === interrupted.agent.address} onUrgent={onUrgent} />
           <FileList fleet={need.fleet} now={now} id={FILES} />
         </>
       ) : (
         <Card className="items-center gap-3 px-6 py-10 text-center">
-          <p className="text-lg font-semibold">All clear</p>
-          <p className="text-sm text-muted-foreground">No fleets need you right now, and there are no idle fleets to check.</p>
-          <Button onClick={exit}>Back to fleets</Button>
+          <p className="text-lg font-semibold">{round.length ? "That's all of them" : 'All clear'}</p>
+          <p className="text-sm text-muted-foreground">{round.length ? `${round.length} ${round.length === 1 ? 'card' : 'cards'} left` : 'No fleets need you right now.'}</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            {round.length > 0 && <Button onClick={() => { allSkipped.current = false; setPlace(START); }}>Go round again</Button>}
+            <Button variant={round.length ? 'outline' : 'default'} onClick={exit}>Back to fleets</Button>
+          </div>
         </Card>
       )}
     </main>
@@ -242,7 +227,7 @@ export function FocusView({ round, showMenu, fleets, loaded, sent, now, onGotIt,
 // What an urgent entry says when it took over from the one the user was on.
 // Once its mark is taken off, it says only where focus goes next.
 // Back to it now waits, like the card, while the entry is held.
-function TookOver({ need, interrupted, onBack, held }) {
+function TookOver({ need, next, goesBack, onBack, held }) {
   // Once the user has written to it, focus only waits here for its answer.
   const sent = need.why === 'sent';
   const urgent = need.fleet.urgent && !sent && need.why !== 'idle';
@@ -251,7 +236,7 @@ function TookOver({ need, interrupted, onBack, held }) {
       {urgent && <Siren className="size-4 shrink-0 text-destructive" aria-hidden="true" />}
       <p className="min-w-0 flex-1">
         {urgent && <><span className="font-semibold">{fleetName(need.fleet)} is urgent and needs you.</span>{' '}</>}
-        Next, focus goes back to {fleetName(interrupted.fleet)}, with anything you were typing there.
+        Next, focus goes {goesBack ? 'back to' : 'to'} {fleetName(next.fleet)}, with anything you were typing there.
       </p>
       <Button size="sm" variant="outline" title={sent ? 'Go back without waiting for its answer' : `Skip this for now.${urgent ? ' It comes back once you finish another, or when it has something new.' : ''}`} disabled={held} onClick={onBack}><ArrowLeft />Back to it now</Button>
     </div>
@@ -259,7 +244,7 @@ function TookOver({ need, interrupted, onBack, held }) {
 }
 
 // How long focus still waits for the answer to a message just sent, until
-// `ends` (waitEnds in question.js), or what keeps it here past that.
+// `ends` (waitEnds in focus.js), or what keeps it here past that.
 function WaitNote({ ends, writing }) {
   const now = useNow(500);
   const seconds = Math.min(ANSWER_WAIT_MS / 1000, Math.max(0, Math.ceil((ends - now) / 1000)));
@@ -269,7 +254,7 @@ function WaitNote({ ends, writing }) {
 
 // `cameUp`: it took another entry's place by itself, not because of something
 // the user just did.
-function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent, onWriting, ends, cameUp, onSkip, staying, onStay, onCloseFleet, onSnooze, interrupted, onUrgent }) {
+function FocusCard({ need, now, onGotIt, onReplying, onSent, onSendCompleted, onSendFailed, onWriting, ends, cameUp, onSkip, staying, onStay, onCloseFleet, onSnooze, next, goesBack, onUrgent }) {
   const { fleet, agent, why, text, question, key, worker } = need;
   const before = question ? withoutQuestion(text) : text;
   // A prompt an agent is blocked on is answered with its choices, not a message.
@@ -282,7 +267,7 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
   const gotIt = canGotIt(why) || waits;
   // "Didn't need me": Got it, and the board keeps the reply for tuning focus mode.
   const canMark = canMarkUnneeded(why) || waits;
-  const when = why === 'question' || why === 'answer' ? need.at ?? agent.reply?.at ?? agent.since_ms : agent.since_ms;
+  const when = why === 'question' || why === 'answer' || why === 'woken' ? need.at ?? agent.reply?.at ?? agent.since_ms : agent.since_ms;
   const to = fleet.overlord ? undefined : agent.address;
   // Closing it here works as on its row or its page.
   const canClose = Boolean(onCloseFleet && fleet.id && !fleet.overlord);
@@ -338,8 +323,8 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
       <RenameForm fleet={fleet} onDone={doneRenaming} className="min-w-0 flex-1" />
     </div>
   ) : (
-    <div className="focus-head hold flex min-w-0 items-center gap-2 border-l pl-3" inert={held}>
-      <Badge className={cn('hidden shrink-0 border-transparent md:inline-flex', TONE[why])}>{LABEL[why]}</Badge>
+    <div className="focus-head hold flex min-w-0 flex-1 items-center gap-2 border-l pl-3" inert={held}>
+      <Badge className={cn('shrink-0 border-transparent inline-flex', TONE[why])}>{LABEL[why]}</Badge>
       {staying && why !== 'stay' && <Pin className="size-4 shrink-0 rotate-45 fill-current text-primary" aria-label="Staying with this agent" />}
       {agent.state === 'working' && (
         <Badge variant="outline" className="shrink-0 gap-1 font-normal text-muted-foreground" title={why === 'editing' ? 'This agent is working while you edit.' : why === 'stay' || waits ? "It's working on what you sent." : "It's busy with something; this is still waiting on you."}>
@@ -355,7 +340,10 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
         </Button>
       )}
       <UrgentToggle fleet={fleet} onUrgent={onUrgent} compact />
-      <span className="hidden shrink-0 text-xs text-muted-foreground xl:inline"><span className="font-mono">{agent.address}</span> {kindOf(agent)}{when ? ` · ${agoText(when, now)}` : ''}</span>
+      <span className={cn('shrink-0 text-xs text-muted-foreground', fleet.agents.length > 1 ? 'inline' : 'hidden xl:inline')}>
+        <span className="font-mono">{agent.address}</span>
+        <span className="hidden xl:inline"> {kindOf(agent)}{when ? ` · ${agoText(when, now)}` : ''}</span>
+      </span>
     </div>
   );
   // How to go on from this entry, in one row under the reply box, which adds
@@ -368,7 +356,7 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
           <ThumbsDown />
         </Button>
       )}
-      {onSkip && <Button variant="outline" size="icon-sm" className="skip rounded-full" aria-label={waits ? 'Move on now' : 'Skip for now'} title={waits ? 'Move on now, without waiting for its answer' : 'Skip for now: show it again after the rest'} onClick={onSkip}><ArrowRight /></Button>}
+      {onSkip && <Button variant="outline" size="icon-sm" className="skip rounded-full" aria-label={waits ? 'Move on now' : 'Skip for now'} title={waits ? 'Move on now, without waiting for its answer' : 'Skip this card for this round'} onClick={onSkip}><ArrowRight /></Button>}
       {pin}
       {snooze}
       {close}
@@ -386,16 +374,23 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
   // for the answer, or for as long as the user stays with the agent. The reply
   // shows at the end of the conversation until the conversation has it.
   const [sentNow, setSentNow] = useState([]);
-  const sending = (text) => {
-    setSentNow((old) => [...old, { who: 'you', text, at: Date.now() }]);
+  const sending = (text, id) => {
+    setSentNow((old) => [...old, { id, who: 'you', text, at: Date.now() }]);
     // The box is empty now; it says so itself only after this shows.
     setComposing(false);
-    onReplying(agent, key);
-    onSent();
-  };
-  const failed = () => {
-    setSentNow([]);
-    onReplyFailed(agent, key);
+    const request = onReplying(agent, id, key);
+    onSent(request);
+    return {
+      async delivered() {
+        await request.delivered();
+        onSendCompleted({ id: fleet.id, request });
+      },
+      failed() {
+        request.failed();
+        setSentNow((old) => old.filter((line) => line.id !== id));
+        onSendFailed(agent, request);
+      },
+    };
   };
   // Each entry starts at the top of the page; its conversation, once
   // loaded, moves to where what's new begins.
@@ -404,7 +399,7 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
   }, []);
   return (
     <>
-    {interrupted && <TookOver need={need} interrupted={interrupted} onBack={onSkip} held={held} />}
+    {next && <TookOver need={need} next={next} goesBack={goesBack} onBack={onSkip} held={held} />}
     <Card className={cn('need hold gap-4 px-6 py-5', `is-${why}`)} inert={held}>
       {slot && createPortal(heading, slot)}
       <Conversation
@@ -428,9 +423,7 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
           <span className="font-mono">{agent.address}</span> {agent.name ?? kindOf(agent)}, a worker in this fleet, is waiting on you.
         </p>
       )}
-      {idle && (
-        <p className="text-sm text-muted-foreground">No agent in this fleet is working. What's next?</p>
-      )}
+      {need.stalled && <p className="text-sm text-muted-foreground">Your message hasn’t started the agent yet.</p>}
       {why === 'blocked' && agent.prompt && (
         <>
           <PromptAnswer key={agent.prompt.signature} agent={agent} />
@@ -454,15 +447,15 @@ function FocusCard({ need, sent, now, onGotIt, onReplying, onReplyFailed, onSent
         <MessageBox
           address={to}
           agent={agent}
-          sent={sent.filter((m) => (to ? m.to === to : !m.to || m.to === agent.address))}
-          placeholder={fleet.overlord ? 'Reply to the Robot Overlord. ⌘ Enter sends.' : `Reply to ${agent.address}, as if typed in its tab. ⌘ Enter sends.`}
-          now={now}
+          ariaLabel={fleet.overlord ? 'Reply to the Robot Overlord' : `Reply to ${agent.address}`}
+          placeholder={idle
+            ? need.waitsFor ? `Waiting for “${need.waitsFor}”, which is still going. What's next?` : "What's next?"
+            : fleet.overlord ? 'Reply to the Robot Overlord. ⌘ Enter sends.' : `Reply to ${agent.address}, as if typed in its tab. ⌘ Enter sends.`}
           autoFocus={cursor}
           keepScroll
           footer={row}
           onWriting={setComposing}
           onSending={sending}
-          onFailed={failed}
         />
       )}
       {!canReply && row}

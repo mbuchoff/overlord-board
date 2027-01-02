@@ -27,6 +27,6 @@ Read a lead's recent screen with `hc read <terminal>` and send authorized messag
 
 ## Use the board
 
-From `scripts/board`, run `npm start` after installing and building the page. The board opens on loopback. **New fleet** uses the kinds configured for this board, and the preview shows what will start before it does. Use **Triggers** for schedules or, when enabled, Outlook email triggers. Set up recurring jobs through the page or `overlord.sh job`.
+From `scripts/board`, run `npm start` after installing and building the page. The board opens on loopback. **New fleet** uses the kinds configured for this board, and the preview shows what will start before it does. Use **Focus** to go through **Needs you** in priority order. **Nothing running** includes fleets waiting for a person or another fleet. Snoozing leaves the fleet open. Use **Triggers** for schedules or, when enabled, Outlook email triggers. Set up recurring jobs through the page or `overlord.sh job`.
 
 Use `bash scripts/test-layout.sh` from the checkout root and `npm test` from `scripts/board` to verify a change. Build the page with `npm run build` in `scripts/board`.

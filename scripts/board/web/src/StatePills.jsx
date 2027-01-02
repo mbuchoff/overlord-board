@@ -1,6 +1,6 @@
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
-import { ago } from './format.js';
+import { ago, isNew } from './format.js';
 
 // Each state's dot: green and pulsing while it works, red when it's stuck,
 // solid when it has finished its turn, faint while it waits with nothing new,
@@ -20,7 +20,7 @@ export function StateDot({ state, className }) {
 
 // An agent's state, and whether it has something new for the user. A snoozed
 // fleet asks for nothing, so it shows only its state.
-export function StatePills({ agent, snoozed, now }) {
+export function StatePills({ agent, snoozed, wake, now }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className={cn('inline-flex items-center gap-1.5 text-sm', (agent.state === 'blocked' || agent.state === 'error') && 'font-medium text-destructive')}>
@@ -29,8 +29,8 @@ export function StatePills({ agent, snoozed, now }) {
         <span className="text-xs font-normal text-muted-foreground">for {ago(agent.since_ms, now)}</span>
       </span>
       {agent.scheduled === 'running' && <Badge variant="outline" className="font-normal text-muted-foreground">scheduled run</Badge>}
-      {!snoozed && agent.snooze_ended && <Badge className="border-transparent bg-warning/15 text-warning">snooze ended</Badge>}
-      {!snoozed && !agent.snooze_ended && agent.unseen && <Badge className="border-transparent bg-info text-white">new answer</Badge>}
+      {!snoozed && wake === 'woken' && <Badge className="border-transparent bg-warning/15 text-warning">Snooze ended</Badge>}
+      {!snoozed && (wake == null || wake === 'answer') && isNew(agent, wake) && <Badge className="border-transparent bg-info text-white">New answer</Badge>}
       {agent.background && <span className="basis-full text-xs text-muted-foreground">in the background: {agent.background}</span>}
     </span>
   );
