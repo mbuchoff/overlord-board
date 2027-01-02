@@ -19,7 +19,7 @@ export function spinnerOf(fleet, waiting = new Set(), fleets = []) {
   if (waiting.has(fleet.id) || fleet.suspended || fleet.agents.some(isStuck)) return null;
   const agents = atWork(fleet);
   if (agents.length) return `Working, not waiting on you: ${agents.map((a) => a.address).join(', ')}`;
-  const waits = waitsFor(fleet, fleets);
+  const waits = waitsFor(fleet, fleets, waiting);
   if (!waits) return null;
   return `${fleet.standing.line} (${[waits.address, waits.name].filter(Boolean).join(' ')})`;
 }

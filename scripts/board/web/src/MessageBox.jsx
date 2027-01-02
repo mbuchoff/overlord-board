@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowUp, Loader2, LockKeyhole, Paperclip } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { draftKey, drafts } from './drafts.js';
+import { draftKey, drafts, keepDraftOpen, pendingDrafts, subscribeDrafts } from './drafts.js';
 import { EffortButton } from './Effort.jsx';
 import { flushEffort } from './effort.js';
 import { agoText, post, uploadFile } from './format.js';
@@ -13,9 +13,8 @@ import { SecureText } from './SecureText.jsx';
 // `address`. Its answer shows as its latest message. ⌘ Enter (Ctrl+Enter) or
 // the Send button sends, as everywhere on the board; Enter starts a new line.
 // With `onSending`, sending hands off at once: the box empties and the caller
-// gets the message (to show it, or to hide the box), the message goes in the
-// background with the top bar's spinner, and if it fails `onFailed` brings
-// the box back, with what was typed still in it.
+// gets a request with delivery callbacks. The pending text is kept separately
+// from the next draft and restored on failure.
 // keepScroll puts the cursor in the box without scrolling the page to it.
 // Files attached (the paperclip, or dropped or pasted into the box) are saved
 // in the agent's folder at once, and the message names where each landed.
@@ -31,14 +30,31 @@ import { SecureText } from './SecureText.jsx';
 // of a form: it has no Send button, and ⌘ Enter sends the form.
 // `onWriting` hears whether the user is in the middle of a message: something
 // is typed, a file is uploading, or the box for secure text is open.
-export function MessageBox({ address, agent, placeholder, sent = [], now, autoFocus, keepScroll = false, footer = null, draft, kept = drafts, deliver, onSubmit, onUploading, onWriting, onClose, onSending, onFailed }) {
-  // What's typed is kept until sent, through reloads and rebuilt boxes.
+export function MessageBox({ address, agent, placeholder, ariaLabel, sent = [], now, autoFocus, keepScroll = false, footer = null, draft, kept, deliver, onSubmit, onUploading, onWriting, onClose, onSending }) {
   const to = draft ?? draftKey(address);
-  const [text, setText] = useState(() => kept.get(to));
+  const shared = kept == null;
+  const editor = useRef(null);
+  if (editor.current?.to !== to) editor.current = { to, openedAt: Date.now() };
+  const openedAt = editor.current.openedAt;
+  const snapshot = useSyncExternalStore(subscribeDrafts, () => shared ? drafts.snapshot(to, openedAt) : null);
+  const sendingDraft = useSyncExternalStore(subscribeDrafts, () => shared && pendingDrafts.sending(to));
+  const shown = JSON.parse(snapshot);
+  const text = shared ? shown.text : kept.get(to);
   const write = (value) => {
-    setText(value);
-    kept.set(to, value);
+    if (shared) drafts.set(to, value, Date.now(), shown);
+    else kept.set(to, value);
   };
+  useEffect(() => {
+    if (!shared) return undefined;
+    const close = keepDraftOpen(to);
+    const recover = () => pendingDrafts.recover(to).catch(() => {});
+    recover();
+    window.addEventListener('focus', recover);
+    return () => {
+      close();
+      window.removeEventListener('focus', recover);
+    };
+  }, [shared, to]);
   const latest = useRef(text);
   latest.current = text;
   const [uploading, setUploading] = useState(0);
@@ -49,8 +65,11 @@ export function MessageBox({ address, agent, placeholder, sent = [], now, autoFo
   useEffect(() => onWriting?.(writing), [writing, onWriting]);
   // Add a line of its own to what's typed.
   const addLine = (line) => {
-    const old = latest.current;
-    write(`${old}${old && !old.endsWith('\n') ? '\n' : ''}${line}\n`);
+    const current = shared ? JSON.parse(drafts.snapshot(to, openedAt)) : null;
+    const old = current?.text ?? latest.current;
+    const next = `${old}${old && !old.endsWith('\n') ? '\n' : ''}${line}\n`;
+    if (current) drafts.set(to, next, Date.now(), current);
+    else write(next);
   };
   async function attach(files) {
     setError(null);
@@ -67,7 +86,8 @@ export function MessageBox({ address, agent, placeholder, sent = [], now, autoFo
     }
     box.current?.focus();
   }
-  const [sending, setSending] = useState(false);
+  const [submitting, setSending] = useState(false);
+  const sending = submitting || sendingDraft;
   const [error, setError] = useState(null);
   const box = useRef(null);
   useEffect(() => {
@@ -90,21 +110,28 @@ export function MessageBox({ address, agent, placeholder, sent = [], now, autoFo
     const message = text.trim();
     if (!message || sending || uploading > 0) return;
     if (onSending) {
-      const typed = text;
-      onSending(message);
-      // What was typed stays saved until it's sent, so a box shown again
-      // after a failure has it; anything typed since is kept after it.
-      setText('');
+      if (pendingDrafts.sending(to)) return;
+      let pending;
+      try {
+        pending = await pendingDrafts.start(to, shown);
+      } catch (error) {
+        setError(error.message);
+        return;
+      }
+      if (!pending) return;
+      const request = onSending(message, pending.id);
+      function finish(delivered) {
+        try {
+          pending.finish(delivered);
+        } catch (error) {
+          setError(error.message);
+        }
+        if (delivered) request?.delivered();
+        else request?.failed();
+      }
       deliverMessage(message, { background: true }).then(
-        () => drafts.get(to) === typed && drafts.set(to, ''),
-        () => {
-          setText((now) => {
-            const back = now.trim() ? `${typed.trimEnd()}\n${now}` : typed;
-            drafts.set(to, back);
-            return back;
-          });
-          onFailed?.();
-        },
+        () => finish(true),
+        () => finish(false),
       );
       return;
     }
@@ -112,7 +139,8 @@ export function MessageBox({ address, agent, placeholder, sent = [], now, autoFo
     setError(null);
     try {
       await (deliver ?? deliverMessage)(message);
-      write('');
+      if (shared) drafts.consume(to, shown);
+      else write('');
     } catch (e) {
       setError(e.message);
     } finally {
@@ -135,12 +163,16 @@ export function MessageBox({ address, agent, placeholder, sent = [], now, autoFo
 
   return (
     <div className="mt-2 grid gap-2">
+      {shown?.unconfirmed && (
+        <p role="status" className="text-xs text-muted-foreground">This draft includes a message whose delivery could not be confirmed.</p>
+      )}
       <div className="flex items-stretch gap-2">
         <textarea
           ref={box}
           rows={2}
           value={text}
           placeholder={placeholder}
+          aria-label={ariaLabel}
           className="min-h-16 w-full min-w-0 flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
           onChange={(e) => write(e.target.value)}
           onDragOver={(e) => {

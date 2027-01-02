@@ -14,7 +14,8 @@
 #   overlord.sh snooze <terminal> (--for <45m|3h|2d> | --until <YYYY-MM-DD [HH:MM]> | --indefinitely)
 #   overlord.sh wake <terminal>
 #   overlord.sh suspend <terminal> [--for <45m|3h|2d> | --until <YYYY-MM-DD [HH:MM]>] [--force]
-#   overlord.sh resume <suspended fleet's id or name> [--wake]
+#   overlord.sh resume <suspended fleet's ID or name>
+#   overlord.sh resume <suspended fleet's exact ID> --wake   only when due
 #   overlord.sh closed
 #   overlord.sh reopen <closed fleet's id or name> [--at <priority, default 1: the top>]
 #   overlord.sh forget <suspended or closed fleet's id or name>
@@ -39,7 +40,7 @@ die() {
 config_value() { node "$here/board/config.mjs" "$1"; }
 
 usage() {
-  sed -n '4,24p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -62,10 +63,15 @@ bounded() {
 rpc() { # rpc <method> <params json>: print the result, or the error on stderr
   local request response
   request="$(jq -nc --arg m "$1" --argjson p "$2" '{jsonrpc: "2.0", id: 1, method: $m, params: $p}')"
-  response="$(printf '%s\n' "$request" | bounded 20 "$hc" connect | jq -c 'select(.id == 1)')" \
-    || die "hc connect failed during $1"
+  response="$(printf '%s\n' "$request" | bounded 20 "$hc" connect | jq -ce 'select(.id == 1)')" || {
+    printf 'overlord: no matching reply for %s\n' "$1" >&2
+    return 6
+  }
   if jq -e '.error != null' <<<"$response" >/dev/null; then
     jq -c '.error' <<<"$response" >&2
+    if jq -e '.error.code == -32000 and .error.data.kind == "conflict"' <<<"$response" >/dev/null; then
+      return 4
+    fi
     return 3
   fi
   jq -c '.result' <<<"$response"
@@ -75,17 +81,30 @@ layout() { rpc doc.get '{"name":"herdr-app"}'; }
 
 # Apply a layout.jq filter to the layout and write it back if nobody changed it
 # meanwhile; on a version conflict, read it again and retry.
-update_layout() { # update_layout <filter> [jq args...]
-  local attempt current value
+update_layout() { commit_layout "$@" >/dev/null; }
+
+commit_layout() { # commit_layout <filter> [jq args...]
+  local attempt current value reply status observed
   for attempt in 1 2 3 4 5; do
-    current="$(layout)"
-    value="$(jq -c '.value' <<<"$current" | lib "$@" -c)" || die "layout change failed"
-    if rpc doc.set "$(jq -nc --argjson v "$value" --argjson ver "$(jq '.version' <<<"$current")" \
-      '{name: "herdr-app", value: $v, version: $ver}')" >/dev/null 2>&1; then
+    current="$(layout)" || return 3
+    value="$(jq -c '.value' <<<"$current" | lib "$@" -ce)" || return 3
+    status=0
+    reply="$(rpc doc.set "$(jq -nc --argjson v "$value" --argjson ver "$(jq '.version' <<<"$current")" \
+      '{name: "herdr-app", value: $v, version: $ver}')" 2>/dev/null)" || status=$?
+    if (( status == 4 )); then continue; fi
+    if (( status == 3 )); then return 3; fi
+    if (( status == 0 )) && jq -e 'objects | .version | numbers | . >= 0 and floor == .' <<<"$reply" >/dev/null; then
+      printf '%s\n' "$value"
       return 0
     fi
+    if observed="$(layout)" && jq -ce --argjson written "$value" 'select(.value == $written) | .value' <<<"$observed"; then
+      return 0
+    fi
+    printf 'overlord: could not confirm the layout write\n' >&2
+    return 6
   done
-  die "the layout kept changing; gave up after 5 attempts"
+  printf 'overlord: the layout kept changing; gave up after 5 attempts\n' >&2
+  return 3
 }
 
 space_id() {
@@ -147,7 +166,7 @@ wait_for_layout() { # wait_for_layout <seconds> <jq condition> [jq args...]
     if layout | jq -e "$@" >/dev/null; then
       return 0
     fi
-  done < <(bounded "$seconds" "$hc" events --doc herdr-app --json 2>/dev/null)
+  done < <(exec 9>&- 2>/dev/null; bounded "$seconds" "$hc" events --doc herdr-app --json)
   return 1
 }
 
@@ -316,6 +335,10 @@ cmd_retire() {
   local t
   # Hidden workers and leftover programs first, then the tab's own panes; the
   # tab closes when its last terminal ends.
+  if [[ -n "${suspending_id:-}" ]]; then
+    [[ "$(jq -r '.tab.id' <<<"$plan")" == "$suspending_id" ]] || die "the terminal moved to another fleet"
+    suspend_js recovery "$suspending_id" "$(jq -c '{closing: [.end[].address]}' <<<"$plan")" || exit $?
+  fi
   for t in $(jq -r '.end | (map(select(.why != "in the tab")) + map(select(.why == "in the tab")))[].address' <<<"$plan"); do
     "$hc" kill "$t" >/dev/null 2>&1 || true
     "$hc" rm "$t" >/dev/null 2>&1 || true
@@ -348,10 +371,46 @@ tab_of() { # tab_of <address>
   layout | jq -c '.value' | lib 'tab_holding($space; $a) // empty | {id, name}' -c --arg a "$1" --arg space "$(space_id)"
 }
 
+full_tab() { # full_tab <space> <address>
+  layout | jq -c '.value' | lib 'tab_holding($space; $address) | select(. != null) | . + {panes: tab_terminals | sort}' -ce \
+    --arg space "$1" --arg address "$2"
+}
+
+panes_facts() {
+  local tab="$1" terminal found
+  for terminal in $(jq -r '.panes[]' <<<"$tab"); do
+    found="$("$hc" get "$terminal" --json | jq -ce --arg terminal "$terminal" 'select(.address == $terminal and .state == "live")')" \
+      || die "could not read terminal $terminal in the fleet"
+    printf '%s\n' "$found"
+  done | jq -sc '.'
+}
+
+tab_agents() {
+  local tab="$1" verified="$2"
+  lib 'fleet($tab; $facts; $tab.panes; 0) | .agents' -c -n --argjson tab "$tab" --argjson facts "$verified"
+}
+
+lock_fleet() {
+  local lock
+  lock="$(suspend_js lockfile "$1")" || exit $?
+  exec 9>"$lock"
+  lockf -t 0 9 || die "another operation is in progress for that fleet"
+}
+
 snooze_js() { # snooze_js <args...>: the tab-name rules in board/snooze.mjs
   local node
   node="$(command -v node)" || die "node not found"
   "$node" "$here/board/snooze.mjs" "$@"
+}
+
+# Commit a title only while the address, pane set and prior title still match.
+set_fleet_title() { # set_fleet_title <space> <lead> <tab snapshot> <new title>
+  update_layout '
+    tab_holding($space; $address) as $tab
+    | if $tab.id == $before.id and $tab.name == $before.name and ($tab | tab_terminals | sort) == $before.panes
+      then place($space; null; $address; null; $name)
+      else error("the tab or its title changed before the update") end' \
+    --arg space "$1" --arg address "$2" --argjson before "$3" --arg name "$4"
 }
 
 # Renames the tab holding a terminal. A snoozed one stays snoozed until the same time.
@@ -388,7 +447,7 @@ cmd_urgent() {
 
 # A snoozed fleet keeps its place; its tab name carries the wake time
 # ("...12/17 9am, <name>"). The board wakes it when that time comes.
-cmd_snooze() {
+cmd_snooze() (
   [[ $# -ge 1 ]] || usage
   local target="$1" spec=""
   shift
@@ -400,56 +459,103 @@ cmd_snooze() {
     esac
   done
   [[ -n "$spec" ]] || die "give --for <45m|3h|2d>, --until <YYYY-MM-DD [HH:MM]> or --indefinitely"
-  local address tab own name
-  address="$(address_of "$target")"
-  tab="$(tab_of "$address")"
-  [[ -n "$tab" ]] || die "no tab shows $address" 3
-  if [[ -n "$self" ]]; then
-    own="$(tab_of "$self")"
-    [[ "$(jq -r '.id' <<<"$tab")" != "$(jq -r '.id // empty' <<<"${own:-null}")" ]] || die "that is the overlord's own tab"
-  fi
-  name="$(snooze_js name "$(jq -r '.name' <<<"$tab")" "$spec")" || exit 1
-  [[ -n "$name" ]] || die "no new tab name came back"
-  cmd_place "$address" --tab "$name" >/dev/null
-  # A new snooze replaces the flag from the last time the fleet woke.
-  local lead
-  for lead in $(cmd_roster --json | jq -r --arg id "$(jq -r '.id' <<<"$tab")" '.tabs[] | select(.id == $id) | .agents[].address'); do
-    "$hc" label "$lead" overlord.woke= overlord.wake_id= >/dev/null
+  local address space tab id name leads lead
+  address="$(address_of "$target")" || exit $?
+  space="$(space_id)" || exit $?
+  tab="$(full_tab "$space" "$address")" || die "no tab shows $address" 3
+  id="$(jq -r '.id' <<<"$tab")"
+  lock_fleet "$id"
+  tab="$(full_tab "$space" "$address")" || die "no tab shows $address" 3
+  [[ "$(jq -r '.id' <<<"$tab")" == "$id" ]] || die "that terminal moved to a different fleet"
+  jq -e --arg self "$self" '.panes | index($self) == null' <<<"$tab" >/dev/null || die "that is the overlord's own tab"
+  name="$(snooze_js name "$(jq -r '.name' <<<"$tab")" "$spec")" || exit $?
+  set_fleet_title "$space" "$address" "$tab" "$name" || exit $?
+  # The snooze is committed. Cleanup must not turn success into a retry.
+  leads="$(cmd_roster --json | jq -r --arg id "$id" '.tabs[] | select(.id == $id) | .agents[].address')" ||
+    printf 'overlord: could not look up old wake labels\n' >&2
+  for lead in $leads; do
+    "$hc" label "$lead" overlord.woke= overlord.wake_id= >/dev/null || printf 'overlord: could not clear the old wake on %s\n' "$lead" >&2
   done
-  # Snoozed fleets wake only while the board runs.
-  [[ "${OVERLORD_BOARD_RUNNING:-}" == 1 ]] || cmd_board >/dev/null
+  if [[ "${OVERLORD_BOARD_RUNNING:-}" != 1 ]]; then
+    (exec 9>&-; cmd_board >/dev/null) || printf 'overlord: fleet snoozed, but the board could not be started\n' >&2
+  fi
   jq -nc --arg a "$address" --arg tab "$name" '{address: $a, tab: $tab}'
-}
+)
 
 # Wake a snoozed fleet: take the snooze off its name, and mark its lead agents'
 # latest answers unseen, so Herdr and the board flag it until the user opens it.
-cmd_wake() {
-  [[ $# -eq 1 ]] || usage
-  local address tab snooze name tab_id lead turn seen wake_id
-  address="$(address_of "$1")"
-  tab="$(tab_of "$address")"
-  [[ -n "$tab" ]] || die "no tab shows $address" 3
-  snooze="$(snooze_js read "$(jq -r '.name' <<<"$tab")")"
-  [[ -n "$snooze" ]] || die "couldn't read the tab name"
-  [[ "$snooze" != null ]] || die "$(jq -r '.name' <<<"$tab") isn't snoozed"
-  name="$(jq -r '.name' <<<"$snooze")"
+cmd_wake() (
+  [[ $# -eq 1 || ( $# -eq 3 && "$2" == --if-snoozed ) ]] || usage
+  local address tab snooze name tab_id wake_id space title verified agents lead turn seen
+  address="$(address_of "$1")" || exit $?
+  space="$(space_id)" || exit $?
+  tab="$(full_tab "$space" "$address")" || die "no tab shows $address" 3
   tab_id="$(jq -r '.id' <<<"$tab")"
-  # One wake can bring back a reply the user acknowledged on an earlier wake.
-  wake_id="$(node -p "require('node:crypto').randomUUID()")"
-  for lead in $(cmd_roster --json | jq -r --arg id "$tab_id" '.tabs[] | select(.id == $id) | .agents[] | select(.turn > 0 or .app == "claude-code" or .app == "codex") | .address'); do
-    read -r turn seen < <("$hc" get "$lead" --json | jq -r '"\(.turn // 0) \(.labels["herdr.seen"] // "0")"')
+  lock_fleet "$tab_id"
+  tab="$(full_tab "$space" "$address")" || die "no tab shows $address" 3
+  [[ "$(jq -r '.id' <<<"$tab")" == "$tab_id" ]] || die "the fleet moved before it could wake"
+  title="$(jq -r '.name' <<<"$tab")"
+  snooze="$(snooze_js read "$title")" || exit $?
+  [[ "$snooze" != null ]] || die "$title isn't snoozed"
+  if [[ $# -eq 3 ]]; then
+    [[ "$title" == "$3" ]] && jq -e --argjson now "$(now_ms)" '.until != null and .until <= $now' <<<"$snooze" >/dev/null \
+      || die "the selected snooze changed or is no longer due"
+  fi
+  name="$(jq -r '.name' <<<"$snooze")"
+  verified="$(panes_facts "$tab")" || exit $?
+  agents="$(tab_agents "$tab" "$verified")" || exit $?
+  wake_id="$(node -p "require('node:crypto').randomUUID()")" || exit $?
+  local attempted=() committed=false snapshot desired after arg
+  rollback_wake() {
+    local row address fresh
+    $committed && return 0
+    for row in ${attempted[@]+"${attempted[@]}"}; do
+      address="$(jq -r '.before.address' <<<"$row")"
+      fresh="$("$hc" get "$address" --json)" || continue
+      if jq -e --argjson row "$row" '
+        (.turn // 0) == ($row.before.turn // 0) and .foreground.pid == $row.before.foreground.pid
+        and (.labels["overlord.wake_id"] == $row.after["overlord.wake_id"])
+        and (.labels["herdr.seen"] == $row.after["herdr.seen"])
+        and (.labels["overlord.unseen"] == $row.after["overlord.unseen"])' <<<"$fresh" >/dev/null; then
+        local restore=()
+        while IFS= read -r arg; do restore+=("$arg"); done < <(jq -r '
+          .before.labels as $labels | .desired | keys[] | . + "=" + (($labels[.] // "") | tostring)' <<<"$row")
+        "$hc" label "$address" "${restore[@]}" >/dev/null || printf 'overlord: could not restore wake labels on %s\n' "$address" >&2
+      fi
+    done
+  }
+  trap rollback_wake EXIT
+  trap 'exit 1' HUP INT TERM
+  for lead in $(jq -r '.[] | select(.turn > 0 or .app == "claude-code" or .app == "codex") | .address' <<<"$agents"); do
+    snapshot="$(jq -c --arg address "$lead" '.[] | select(.address == $address)' <<<"$verified")"
+    read -r turn seen < <(jq -r '"\(.turn // 0) \(.labels["herdr.seen"] // "0")"' <<<"$snapshot")
+    desired="$(jq -nc --arg turn "$turn" --arg wake "$wake_id" '{"overlord.woke":$turn, "overlord.wake_id":$wake}')"
     if (( turn == 0 )); then
-      # Use the same unread marker as a reopened conversation at turn zero.
-      "$hc" label "$lead" "overlord.woke=$turn" "overlord.wake_id=$wake_id" overlord.unseen=1 herdr.seen= >/dev/null
+      desired="$(jq -c '. + {"overlord.unseen":"1", "herdr.seen":null}' <<<"$desired")"
     elif (( seen >= turn )); then
-      "$hc" label "$lead" "overlord.woke=$turn" "overlord.wake_id=$wake_id" "herdr.seen=$((turn - 1))" >/dev/null
-    else
-      "$hc" label "$lead" "overlord.woke=$turn" "overlord.wake_id=$wake_id" >/dev/null
+      desired="$(jq -c --arg seen "$((turn - 1))" '. + {"herdr.seen":$seen}' <<<"$desired")"
     fi
+    after="$(jq -c --argjson desired "$desired" '.labels + $desired' <<<"$snapshot")"
+    attempted+=("$(jq -nc --argjson before "$snapshot" --argjson after "$after" --argjson desired "$desired" '{before:$before, after:$after, desired:$desired}')")
+    local labels=()
+    while IFS= read -r arg; do labels+=("$arg"); done < <(jq -r 'to_entries[] | .key + "=" + (.value // "")' <<<"$desired")
+    "$hc" label "$lead" "${labels[@]}" >/dev/null || die "could not mark $lead as woken"
   done
-  cmd_place "$address" --tab "$name" >/dev/null
+  local result=0 actual
+  set_fleet_title "$space" "$address" "$tab" "$name" || result=$?
+  if (( result == 6 )); then
+    # Herdr may have applied the new title before the connection dropped.
+    # Keep the reminder while the result is uncertain.
+    committed=true
+    actual="$(full_tab "$space" "$address")" || exit 6
+    jq -e --argjson before "$tab" --arg name "$name" \
+      '.id == $before.id and .panes == $before.panes and .name == $name' <<<"$actual" >/dev/null || exit 6
+  elif (( result != 0 )); then
+    exit "$result"
+  fi
+  committed=true
   jq -nc --arg a "$address" --arg tab "$name" '{address: $a, tab: $tab, woke: true}'
-}
+)
 
 suspend_js() { # suspend_js <args...>: the records in board/suspend.mjs
   local node
@@ -464,10 +570,10 @@ closed_js() { # closed_js <args...>: the closed fleets the board keeps, in board
 }
 
 # Suspend a fleet: keep what's needed to resume its leads' conversations, then
-# close it as retire does. With a wake time the board resumes it then;
+# end that fleet and what it started. With a wake time the board resumes it then;
 # without one it waits for resume. Like retire, it refuses while anything in
 # the fleet is working or blocked, unless --force.
-cmd_suspend() {
+cmd_suspend() (
   [[ $# -ge 1 ]] || usage
   local target="$1" spec=never force=false
   shift
@@ -479,42 +585,129 @@ cmd_suspend() {
       *) usage ;;
     esac
   done
-  local address tab tab_id entry plan facts record lead out status=0
+  local address tab tab_id entry plan facts record lead out previous state suspending_id status=0
   address="$(address_of "$target")"
   tab="$(tab_of "$address")"
   [[ -n "$tab" ]] || die "no tab shows $address" 3
   tab_id="$(jq -r '.id' <<<"$tab")"
+  lock_fleet "$tab_id"
+  if previous="$(suspend_js exact "$tab_id" --if-present)"; then
+    jq -e '.recovery.phase == "preparing"' <<<"$previous" >/dev/null || die "that fleet already has a suspension record"
+  elif [[ $? -ne 3 ]]; then
+    die "could not check for an existing suspension record"
+  fi
   entry="$(cmd_roster --json | jq -c --arg id "$tab_id" '.tabs[] | select(.id == $id)')"
   [[ -n "$entry" ]] || die "no fleet in tab $tab_id"
   [[ "$(jq -r '.overlord' <<<"$entry")" != true ]] || die "that is the overlord's own tab"
-  plan="$(cmd_retire "$address")" || exit 1
+  plan="$(cmd_retire "$address" --only-fleet)" || exit 1
   if [[ "$(jq '.busy | length' <<<"$plan")" -gt 0 ]] && ! $force; then
     die "$(jq -r '.busy | join(", ")' <<<"$plan") is working or blocked, so nothing was closed (look first; --force closes it anyway)" 4
   fi
   # Nothing ends unless every lead can be resumed.
   # Each lead's facts, and whether its answer was still new to the user.
   facts="$(for lead in $(jq -r '.agents[].address' <<<"$entry"); do "$hc" get "$lead" --json; done \
-    | jq -sc --argjson entry "$entry" 'map(. as $f | . + {unseen: ([$entry.agents[] | select(.address == $f.address) | .unseen] | first // false)})')"
-  record="$(suspend_js save "$tab_id" "$(jq -r '.tab' <<<"$entry")" "$(jq -r '.priority' <<<"$entry")" "$spec" <<<"$facts")" || exit 1
-  if $force; then out="$(cmd_retire "$address" --yes --force)" || status=$?; else out="$(cmd_retire "$address" --yes)" || status=$?; fi
-  if (( status == 4 )); then
-    # Something started working meanwhile: nothing ended, so keep it open.
-    suspend_js remove "$tab_id"
-    die "some of it started working; nothing was closed" 4
+    | lib 'map(. + {unseen: row(.address; [.]; $now).unseen})' -sc --argjson now "$(now_ms)")"
+  record="$(suspend_js save "$tab_id" "$(jq -r '.tab' <<<"$entry")" "$(jq -r '.priority' <<<"$entry")" "$spec" \
+    "$(jq -c '{phase: "preparing", closing: [.end[].address]}' <<<"$plan")" <<<"$facts")" || exit 1
+  suspending_id="$tab_id"
+  if $force; then out="$(cmd_retire "$address" --only-fleet --yes --force)" || status=$?; else out="$(cmd_retire "$address" --only-fleet --yes)" || status=$?; fi
+  if (( status == 0 )); then
+    suspend_js recovery "$tab_id" null || exit $?
+  else
+    state="$(suspend_js exact "$tab_id")" || exit $?
+    if jq -e '.recovery.phase == "preparing"' <<<"$state" >/dev/null; then
+      suspend_js remove "$tab_id" || exit $?
+      (( status != 4 )) || die "some of it started working; nothing was closed" 4
+      exit "$status"
+    fi
   fi
-  [[ "$(jq -r '.wake' <<<"$record")" == null ]] || cmd_board >/dev/null
+  if [[ "$(jq -r '.wake' <<<"$record")" != null && "${OVERLORD_BOARD_RUNNING:-}" != 1 ]]; then
+    (exec 9>&-; cmd_board >/dev/null) || printf 'overlord: fleet suspended, but the board could not be started\n' >&2
+  fi
   jq -c --argjson out "${out:-null}" '{suspended: .name, id, priority, wake, leads: [.leads[] | {address, app, session}], ended: ($out.ended // []), still_running: ($out.still_running // [])}' <<<"$record"
   (( status == 0 )) || exit "$status"
-}
+)
 
 # Resume a suspended fleet: a new tab under its old name, at its old
 # priority, with each lead back on its conversation.
-cmd_resume() {
+cmd_resume() (
   [[ $# -eq 1 || ( $# -eq 2 && "$2" == --wake ) ]] || usage
-  local record
-  record="$(suspend_js resumable "$@")" || exit $?
-  reopen_record "$record" "$(jq '.priority' <<<"$record")"
-  suspend_js remove "$(jq -r '.id' <<<"$record")"
+  local id="$1" record
+  if [[ $# -eq 1 ]]; then
+    record="$(suspend_js show "$id")" || exit $?
+    id="$(jq -r '.id' <<<"$record")"
+  fi
+  lock_fleet "$id"
+  record="$(suspend_js resumable "$id" "${@:2}")" || exit $?
+  reopen_suspension "$record"
+)
+
+live_terminals() {
+  "$hc" ls --json "$@" | jq -ce '.terminals | arrays | map(select(.state == null or .state == "live") | .address)'
+}
+
+# Manual and timed Resume share the record and its provisional tab. Keep the
+# original record until every lead is placed. An uncertain placement must not
+# launch another copy, even once its tab has closed.
+reopen_suspension() {
+  local record="$1" id recovery tab space leads live placed status=0
+  id="$(jq -r '.id' <<<"$record")"
+  recovery="$(jq -c '.recovery // {}' <<<"$record")"
+  case "$(jq -r '.phase // empty' <<<"$recovery")" in
+    preparing)
+      recovery="$(jq -c '.recovery | .closing //= ($record.leads | map(.address))' --argjson record "$record" <<<"$record")" || exit $?
+      ;;
+    placing|placed) die "placement could not be confirmed; inspect the fleet before retrying" ;;
+  esac
+  if jq -e 'has("closing")' <<<"$recovery" >/dev/null; then
+    live="$(live_terminals)" || exit $?
+    if jq -e --argjson live "$live" 'any(.closing[]; . as $address | $live | index($address) != null)' <<<"$recovery" >/dev/null; then
+      die "the original fleet did not close completely; end the surviving terminals before resuming"
+    fi
+    layout | jq -e --arg id "$id" 'all(.value.spaces[].tabs[]; .id != $id)' >/dev/null ||
+      die "the original tab is still open or could not be checked"
+  fi
+  tab="$(jq -r '.opening // empty' <<<"$recovery")"
+  if [[ -n "$tab" ]]; then
+    live="$(live_terminals --label "herdr.tab=$tab")" || exit $?
+    [[ "$live" == '[]' ]] || die "the previous resume left a fleet running; check that fleet before resuming again"
+  fi
+  tab="$(new_tab_id)" || exit $?
+  space="$(space_id)" || exit $?
+  suspend_js recovery "$id" "$(jq -nc --arg tab "$tab" '{opening: $tab}')" || exit $?
+  if ! leads="$(launch_saved_leads "$record" "$space" "$tab")" ||
+      ! wait_for_layout 20 "$shown_terminals as \$shown | all(\$leads[]; . as \$lead | \$shown | index(\$lead) != null)" --argjson leads "$leads"; then
+    close_provisional "$tab"
+    die "could not open all saved leads; the suspension was kept"
+  fi
+  suspend_js recovery "$id" "$(jq -nc --arg tab "$tab" '{opening: $tab, phase: "placing"}')" || exit $?
+  placed="$(commit_layout '
+    tab_holding($space; $leads[0]) as $tab
+    | if $tab.id == $id and ($leads - ($tab | tab_terminals)) == []
+      then place($space; $self; $leads[0]; $at; $name)
+      else error("the new tab does not contain every reopened lead") end' \
+    --arg space "$space" --arg self "$self" --arg id "$tab" --argjson leads "$leads" \
+    --argjson at "$(jq '.priority' <<<"$record")" --arg name "$(jq -r '.name' <<<"$record")")" || status=$?
+  if (( status == 3 )); then
+    suspend_js recovery "$id" "$(jq -nc --arg tab "$tab" '{opening: $tab}')" || exit $?
+    close_provisional "$tab"
+    die "could not place the leads; the suspension was kept for retry"
+  elif (( status != 0 )); then
+    die "placement could not be confirmed; check the running fleet and its saved suspension"
+  fi
+  local result
+  result="$(lib 'priority_tabs($space; $self)[] | select(.id == $id) | {resumed: .name, tab: .name, priority, leads: $leads}' \
+    -ce --arg id "$tab" --arg self "$self" --arg space "$space" --argjson leads "$leads" <<<"$placed")" || exit $?
+  suspend_js remove "$id" || exit $?
+  printf '%s\n' "$result"
+}
+
+close_provisional() {
+  local live terminal
+  live="$(live_terminals --label "herdr.tab=$1")" || die "could not check the opened leads; the suspension was kept"
+  for terminal in $(jq -r '.[]' <<<"$live"); do
+    if "$hc" kill "$terminal" >/dev/null 2>&1; then "$hc" rm "$terminal" >/dev/null 2>&1 || true; fi
+  done
 }
 
 # Reopen a fleet that closed (the board keeps them: board/closed.mjs) in a
@@ -566,9 +759,26 @@ name_from() { # name_from <fleet name>
 reopen_record() { # reopen_record <record json> <at> [hc run options...]
   local record="$1" at="$2"
   shift 2
-  local space tab_id count i lead address first="" name_args argv result started=() wake_id wake_labels=()
+  local space tab_id leads first
   space="$(space_id)"
-  tab_id="tb$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  tab_id="$(new_tab_id)"
+  leads="$(launch_saved_leads "$record" "$space" "$tab_id" "$@")" || exit $?
+  first="$(jq -r '.[0]' <<<"$leads")"
+  wait_for_layout 20 "$shown_terminals | index(\$a) != null" --arg a "$first" || die "$first started, but herdr-app showed no tab for it within 20 s"
+  update_layout 'place($space; $self; $t; $at; $name)' \
+    --arg space "$space" --arg self "$self" --arg t "$first" \
+    --argjson at "$at" --arg name "$(jq -r '.name' <<<"$record")"
+  layout | jq -c '.value' | lib '{resumed: $n, leads: $leads} + (priority_tabs($space; $self)[] | select(holds($a)) | {tab: .name, priority})' \
+    -c --arg a "$first" --arg n "$(jq -r '.name' <<<"$record")" --arg self "$self" --arg space "$space" \
+    --argjson leads "$leads"
+}
+
+new_tab_id() { printf 'tb%s\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; }
+
+launch_saved_leads() { # <record json> <space ID> <tab ID> [hc run options...]
+  local record="$1" space="$2" tab_id="$3"
+  shift 3
+  local count i lead address name_args argv result started=() wake_id wake_labels=()
   wake_id="$(jq -r '.wake_id // empty' <<<"$record")"
   [[ -z "$wake_id" ]] || wake_labels=(--label overlord.woke=0 --label "overlord.wake_id=$wake_id")
   count="$(jq '.leads | length' <<<"$record")"
@@ -586,19 +796,12 @@ reopen_record() { # reopen_record <record json> <at> [hc run options...]
       ${wake_labels[@]+"${wake_labels[@]}"} \
       $(jq -r 'if .unseen then "--label overlord.unseen=1" else empty end' <<<"$lead") \
       $(jq -r 'if .urgent then "--label overlord.urgent=1" else empty end' <<<"$lead") \
-      -- env "PATH=$(dirname "$hc"):$PATH" "LANG=${LANG:-C.UTF-8}" "LC_ALL=${LC_ALL:-${LANG:-C.UTF-8}}" "${argv[@]}")" \
+      -- env "PATH=$(dirname "$hc"):$PATH" "LANG=${LANG:-C.UTF-8}" "LC_ALL=${LC_ALL:-${LANG:-C.UTF-8}}" "${argv[@]}" 9>&-)" \
       || die "hc could not start $(jq -r '.address' <<<"$lead")'s conversation again"
     address="$(jq -er '.address' <<<"$result")" || die "hc did not start it: $result"
     started+=("$address")
-    [[ -n "$first" ]] || first="$address"
   done
-  wait_for_layout 20 "$shown_terminals | index(\$a) != null" --arg a "$first" || die "$first started, but herdr-app showed no tab for it within 20 s"
-  update_layout 'place($space; $self; $t; $at; $name)' \
-    --arg space "$space" --arg self "$self" --arg t "$first" \
-    --argjson at "$at" --arg name "$(jq -r '.name' <<<"$record")"
-  layout | jq -c '.value' | lib '{resumed: $n, leads: $leads} + (priority_tabs($space; $self)[] | select(holds($a)) | {tab: .name, priority})' \
-    -c --arg a "$first" --arg n "$(jq -r '.name' <<<"$record")" --arg self "$self" --arg space "$space" \
-    --argjson leads "$(printf '%s\n' "${started[@]}" | jq -R . | jq -sc .)"
+  jq -nc '$ARGS.positional' --args ${started[@]+"${started[@]}"}
 }
 
 # Restart a fleet's leads on their own conversations, in yolo mode: suspend
@@ -623,18 +826,21 @@ cmd_restart() {
 
 # Forget a suspended or closed fleet: it won't resume or reopen. Its
 # conversations stay where Claude and Codex keep them; this prints where.
-cmd_forget() {
+cmd_forget() (
   [[ $# -eq 1 ]] || usage
-  local record
+  local record id
   if record="$(suspend_js show "$1" 2>/dev/null)"; then
-    suspend_js remove "$(jq -r '.id' <<<"$record")"
+    id="$(jq -r '.id' <<<"$record")"
+    lock_fleet "$id"
+    record="$(suspend_js exact "$id")" || exit $?
+    suspend_js remove "$id"
   elif record="$(closed_js show "$1" 2>/dev/null)"; then
     closed_js remove "$(jq -r '.id' <<<"$record")"
   else
     die "no suspended or closed fleet $1" 3
   fi
   jq -c '{forgot: .name, conversations: [.leads[] | {app, cwd, session}]}' <<<"$record"
-}
+)
 
 # Scheduled jobs (board/jobs.mjs): messages the stable board sends to one
 # conversation again and again. Everything but `open` only changes the job's

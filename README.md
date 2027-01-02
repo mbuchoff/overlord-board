@@ -30,9 +30,27 @@ During UI development, run `npm start -- --dev` for Vite with live updates on po
 
 ## Focus mode
 
-Open **Focus** from the **Needs you** dropdown. Focus reviews the cards that need your attention first, then shows one card per idle fleet, except fleets with a scheduled job still to run. Press **Got it** to clear an answer. If the fleet is idle, its card stays open so you can send a message, snooze it, or close it. Use **Skip for now** to leave a card for later.
+**Needs you** includes questions, new answers, prompts, errors, and fleets with **Nothing running**. A fleet with its own active work or a scheduled job with a next run stays off the list unless it has something else that needs your attention. A fleet waiting for another fleet can appear as **Nothing running** while the other fleet is still working.
 
-When a snooze ends, the fleet returns to **Needs you**, even if you already acknowledged its earlier reply. A fleet suspended until a set time reopens when it is due. If a lead is still working when its fleet wakes, its next answer can appear when the turn finishes.
+Open **Focus** from **Needs you** to review the same list one card at a time, with urgent fleets first and each group in priority order. Urgent news can interrupt the current card. Press **Got it** to acknowledge an answer. If the fleet has nothing running, the reply box asks **What's next?** so you can write, snooze or close the fleet. After pressing **Send**, Focus waits up to 30 seconds for an answer that needs your attention. If delivery succeeds and the agent still hasn't started 30 seconds after delivery, **Needs you** lists the fleet with a warning.
+
+**Skip for now** passes over a card for the round. Once you've skipped every remaining card, choose **Go round again** to revisit them. **Stay here** pins the current agent across replies. Reloading keeps skips and the pin. Leaving Focus, including by opening a fleet's page, resets both. Drafts stay with their recipients.
+
+Snoozing leaves the fleet open. At its wake time or after **Wake now**, it returns with **Snooze ended** if the same reply was already acknowledged in this browser, **New answer** if the browser has no Got it mark for that reply, or **Question** if it still asks you something. **Got it** handles the wake reminder.
+
+If Resume fails during startup or Herdr rejects placement, the suspension stays available. End any provisional leads left running before retrying. If the board cannot confirm placement, compare the open fleet’s conversations with the saved suspension. Once you’ve confirmed that the live fleet has all its conversations, **Forget** removes the saved copy without closing the fleet. Keep the stable board stopped before reverting to an older version while any such record is unresolved. Older timers do not recognize the recovery guard. Resolve the record or move it out of the suspended directory before restarting the older board, and copy any draft text shown with an unconfirmed delivery notice before switching versions.
+
+The shell's `overlord.sh suspend` command ends the fleet's agents and what they started. `resume` reopens their conversations and preserves unread answers. A suspension with a wake time reopens automatically with a wake reminder.
+
+## Verify the page
+
+Run these commands from `scripts/board` after installing dependencies. The page tests serve a local build with invented fleets and run in Chromium and WebKit.
+
+```sh
+npx playwright install chromium webkit
+npm run build
+npm run test:page
+```
 
 ## Configuration
 

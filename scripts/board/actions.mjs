@@ -69,13 +69,11 @@ export function actionArgs(action, body, board) {
     return ['wake', address];
   }
   if (action === 'snooze') {
-    // "Close it while snoozed" suspends the fleet instead: it closes now and
-    // resumes on the same conversations when it wakes.
-    const verb = body.suspend === true ? 'suspend' : 'snooze';
-    if (body.indefinitely === true) return verb === 'suspend' ? [verb, address] : [verb, address, '--indefinitely'];
-    if (typeof body.for === 'string' && SPAN.test(body.for)) return [verb, address, '--for', body.for];
+    // Older pages can still send a suspend flag. Snooze only renames the tab.
+    if (body.indefinitely === true) return ['snooze', address, '--indefinitely'];
+    if (typeof body.for === 'string' && SPAN.test(body.for)) return ['snooze', address, '--for', body.for];
     if (typeof body.until === 'string' && LOCAL.test(body.until)) {
-      return [verb, address, '--until', body.until.replace('T', ' ')];
+      return ['snooze', address, '--until', body.until.replace('T', ' ')];
     }
     throw new Error('Choose when to wake it.');
   }

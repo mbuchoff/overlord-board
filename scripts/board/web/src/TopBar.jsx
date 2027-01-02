@@ -17,7 +17,7 @@ import { QuoteBubble } from './QuoteBubble.jsx';
 // panel at a time. `page` is the one shown ('fleets', 'triggers' or null),
 // and a new `newJob` opens the form set to run on a schedule. `failed` lists the
 // jobs and triggers in trouble, each { name, text }.
-export function TopBar({ overlord, fleets, settings, board, live, update, loaded, needs, needsPanel, failed: troubled = [], page = null, newJob = 0, onEmailTrigger, sent, now, focus = false }) {
+export function TopBar({ overlord, fleets, settings, board, live, update, loaded, needs, needsPanel, failed: troubled = [], page = null, newJob = 0, onEmailTrigger, sent, now, onReplying, focus = false }) {
   const [panel, setPanel] = useState(null);
   const open = panel !== null;
   const startingNew = panel === 'new' || panel === 'new-job';
@@ -56,7 +56,7 @@ export function TopBar({ overlord, fleets, settings, board, live, update, loaded
   const me = overlord?.agents[0];
   return (
     <div className="topbar sticky top-0 z-20 border-b bg-background/85 backdrop-blur-md" ref={bar}>
-      <div className="mx-auto flex max-w-[1280px] items-center gap-2 px-5 py-2 text-sm max-md:flex-wrap">
+      <div className="mx-auto flex max-w-[1280px] items-center gap-2 px-5 py-2 text-sm max-lg:flex-wrap">
         <Button variant="outline" className="ask h-9 gap-1 rounded-full pr-3 pl-1" aria-label="Ask the Robot Overlord" aria-expanded={panel === 'ask'} onClick={() => toggle('ask')} title="Ask the Robot Overlord">
           <img src="/favicon.svg" alt="" width="28" height="28" className="size-7" />
           <QuoteBubble className="size-5" />
@@ -78,7 +78,7 @@ export function TopBar({ overlord, fleets, settings, board, live, update, loaded
         </nav>
         {board === 'dev' && <Badge className="border-transparent bg-warning text-white uppercase">dev</Badge>}
         {/* A page can show what it's about here (focus mode: the fleet it shows). */}
-        <div id="topbar-slot" className="flex min-w-0 flex-1 items-center gap-2" />
+        <div id="topbar-slot" className={cn('flex min-w-0 flex-1 items-center gap-2', focus && 'max-lg:order-last max-lg:basis-full')} />
         {running.length > 0 && (
           <span className="busy inline-flex items-center gap-2 text-muted-foreground" role="status">
             <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -144,6 +144,7 @@ export function TopBar({ overlord, fleets, settings, board, live, update, loaded
             sent={sent.filter((m) => !m.to || m.to === me?.address)}
             placeholder="Ask the Robot Overlord anything. ⌘ Enter sends."
             now={now}
+            onSending={(_text, id) => onReplying(me, id)}
             autoFocus
           />
         </div>

@@ -152,18 +152,20 @@ export function standingFrom(facts, answer) {
   const line = typeof form.line === 'string' ? form.line.replace(/\s+/g, ' ').trim() : '';
   if (!/\w/.test(line) || !STATES.includes(form.state)) return null;
   const { agents, programs } = facts;
-  const runs = programs.some((p) => p.address === form.by) || agents.some((a) => a.address === form.by && a.background);
+  const running = programs.some((p) => p.address === form.by) || agents.some((a) => a.address === form.by && a.background);
+  const background = agents.filter((agent) => agent.background);
+  const ownWork = running ? form.by : form.state === 'waiting' && !form.by && background.length === 1 ? background[0].address : null;
   const other = facts.others.find((f) => f.label === form.by);
   const works = agents.some((a) => a.state === 'working');
   // "Done" about a fleet with work left would be wrong, not just vague.
   if (form.state === 'finished' ? works : /^done\b/i.test(line)) return null;
   let { state } = form;
-  if ((state === 'waiting' && !runs && !other) || (state === 'working' && !works)) state = null;
+  if ((state === 'waiting' && !ownWork && !other) || (state === 'working' && !works)) state = null;
   const shown = agents.find((a) => a.address === form.show && a.text);
   return {
     state,
     line: line.length > MAX_LINE ? `${line.slice(0, MAX_LINE - 1).trimEnd()}…` : line,
-    by: other?.id ?? (runs ? form.by : null),
+    by: other?.id ?? ownWork,
     show: shown?.address ?? null,
   };
 }

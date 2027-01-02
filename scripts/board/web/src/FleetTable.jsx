@@ -24,10 +24,10 @@ import { JobBadges, JobMark } from './Scheduled.jsx';
 // A fleet's mark down its left edge: red when a lead is stuck
 // or a worker is blocked on a prompt, blue when one
 // has something new for the user. A snoozed or suspended fleet has none.
-function edgeOf(fleet, agent) {
+function edgeOf(fleet, agent, wake) {
   if (fleet.snooze || fleet.suspended) return '';
   if (isStuck(agent) || blockedWorkers(fleet).length) return 'shadow-[inset_3px_0_0_var(--destructive)]';
-  if (isNew(agent)) return 'shadow-[inset_3px_0_0_var(--info)]';
+  if (isNew(agent, wake)) return 'shadow-[inset_3px_0_0_var(--info)]';
   return '';
 }
 
@@ -154,7 +154,7 @@ function SuspendedActions({ fleet }) {
   );
 }
 
-function FleetCells({ fleet, name, spinner, collapsed, onToggle, onSnooze, onSchedule, onArm, inNeeds, canTakeOff, onAddToNeeds, onRemoveFromNeeds, onUrgent, now, edge }) {
+function FleetCells({ fleet, name, spinner, collapsed, onToggle, onSnooze, onSchedule, onArm, inNeeds, canTakeOff, nothingRunning, onAddToNeeds, onRemoveFromNeeds, onUrgent, now, edge }) {
   const span = fleet.agents.length;
   const movable = fleet.id && !fleet.overlord;
   // A suspended fleet has no tab to rename until it resumes.
@@ -189,7 +189,7 @@ function FleetCells({ fleet, name, spinner, collapsed, onToggle, onSnooze, onSch
               <Pencil />
             </Button>
           )}
-          <AddToNeeds fleet={fleet} name={name} inNeeds={inNeeds} canTakeOff={canTakeOff} onAdd={onAddToNeeds} onRemove={onRemoveFromNeeds} compact />
+          <AddToNeeds fleet={fleet} name={name} inNeeds={inNeeds} canTakeOff={canTakeOff} nothingRunning={nothingRunning} onAdd={onAddToNeeds} onRemove={onRemoveFromNeeds} compact />
           <UrgentToggle fleet={fleet} onUrgent={onUrgent} compact />
           {fleet.files?.length > 0 && <FilesChip fleet={fleet} />}
           {collapsed && <JobMark fleet={fleet} />}
@@ -223,7 +223,7 @@ function FleetCells({ fleet, name, spinner, collapsed, onToggle, onSnooze, onSch
   );
 }
 
-function AgentRow({ fleet, agent, index, name, collapsed, onToggle, onSnooze, onSchedule, onCloseFleet, onArm, answered, onGotIt, needing, onAddToNeeds, onRemoveFromNeeds, onUrgent, spinners, sent, now }) {
+function AgentRow({ fleet, agent, index, name, collapsed, onToggle, onSnooze, onSchedule, onCloseFleet, onArm, answered, onGotIt, onReplying, needing, wakes, onAddToNeeds, onRemoveFromNeeds, onUrgent, spinners, sent, now }) {
   // A box left with a draft in it opens again with it.
   const [writing, setWriting] = useState(() => Boolean(drafts.get(draftKey(agent.address))));
   const question = fleet.snooze || fleet.suspended ? null : questionOf(fleet, agent, answered);
@@ -238,10 +238,10 @@ function AgentRow({ fleet, agent, index, name, collapsed, onToggle, onSnooze, on
   return (
     <TableRow data-address={agent.address} className={cn('hover:bg-transparent has-aria-expanded:bg-transparent', !last && 'border-dashed', quiet && 'text-muted-foreground')}>
       {index === 0 && (
-        <FleetCells fleet={fleet} name={name} spinner={spinners?.get(fleet.id ?? fleet.key)} collapsed={collapsed} onToggle={onToggle} onSnooze={onSnooze} onSchedule={onSchedule} onArm={onArm} inNeeds={needing?.has(fleet.id)} canTakeOff={needing?.get(fleet.id)} onAddToNeeds={onAddToNeeds} onRemoveFromNeeds={onRemoveFromNeeds} onUrgent={onUrgent} now={now} edge={edgeOf(fleet, agent)} />
+        <FleetCells fleet={fleet} name={name} spinner={spinners?.get(fleet.id ?? fleet.key)} collapsed={collapsed} onToggle={onToggle} onSnooze={onSnooze} onSchedule={onSchedule} onArm={onArm} inNeeds={needing?.has(fleet.id)} canTakeOff={needing?.get(fleet.id)?.canTakeOff} nothingRunning={needing?.get(fleet.id)?.nothingRunning} onAddToNeeds={onAddToNeeds} onRemoveFromNeeds={onRemoveFromNeeds} onUrgent={onUrgent} now={now} edge={edgeOf(fleet, agent, wakes?.get(agent.address))} />
       )}
       <TableCell className={cn('who w-[22%] min-w-44 align-top whitespace-normal', pad)}>
-        <StatePills agent={agent} snoozed={Boolean(quiet)} now={now} />
+        <StatePills agent={agent} snoozed={Boolean(quiet)} wake={wakes?.get(agent.address)} now={now} />
         <div className="mt-0.5 text-xs text-muted-foreground">
           <span className="font-mono">{agent.address}</span> · {kindOf(agent)} · {agent.role}
         </div>
@@ -276,6 +276,7 @@ function AgentRow({ fleet, agent, index, name, collapsed, onToggle, onSnooze, on
               sent={sent.filter((m) => !m.to || m.to === agent.address)}
               placeholder="Message the Robot Overlord. ⌘ Enter sends."
               now={now}
+              onSending={(_text, id) => onReplying(agent, id)}
             />
           )}
           {canMessage && (writing ? (
@@ -285,6 +286,7 @@ function AgentRow({ fleet, agent, index, name, collapsed, onToggle, onSnooze, on
               sent={sent.filter((m) => m.to === agent.address)}
               placeholder={`Message ${agent.address}, as if typed in its tab. ⌘ Enter sends.`}
               now={now}
+              onSending={(_text, id) => onReplying(agent, id)}
               autoFocus
               onClose={() => setWriting(false)}
             />
@@ -375,7 +377,7 @@ function FleetGroup({ fleet, drag, view, onOpen, ...rest }) {
 // Every fleet by priority, the overlord's own first; then agents outside any
 // tab. Drag a fleet by its handle to change its priority; click a row to
 // open its fleet.
-export function FleetTable({ loaded, fleets, elsewhere, sent, onSnooze, onSchedule, onCloseFleet, answered, onGotIt, needing, onAddToNeeds, onRemoveFromNeeds, onUrgent, spinners, showStanding, onMove, onOpen, view, now }) {
+export function FleetTable({ loaded, fleets, elsewhere, sent, onSnooze, onSchedule, onCloseFleet, answered, onGotIt, onReplying, needing, wakes, onAddToNeeds, onRemoveFromNeeds, onUrgent, spinners, showStanding, onMove, onOpen, view, now }) {
   // { fleet, table } while a fleet is dragged; the gap it would go to.
   const [moving, setMoving] = useState(null);
   const [target, setTarget] = useState(null);
@@ -452,7 +454,9 @@ export function FleetTable({ loaded, fleets, elsewhere, sent, onSnooze, onSchedu
             onCloseFleet={onCloseFleet}
             answered={answered}
             onGotIt={onGotIt}
+            onReplying={onReplying}
             needing={needing}
+            wakes={wakes}
             onAddToNeeds={onAddToNeeds}
             onRemoveFromNeeds={onRemoveFromNeeds}
             onUrgent={onUrgent}

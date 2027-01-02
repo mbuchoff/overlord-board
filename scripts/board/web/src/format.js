@@ -42,7 +42,10 @@ export const isStuck = (a) => a.state === 'blocked' || a.state === 'error';
 // The workers in a fleet blocked on a prompt, such as an approval. They wait on
 // the user as a blocked lead does, though their lead shows as done meanwhile.
 export const blockedWorkers = (fleet) => (fleet.worker_rows ?? []).filter((a) => a.state === 'blocked');
-export const isNew = (a) => a.unseen || a.snooze_ended;
+// Older event producers cleared snooze_ended when Herdr marked an answer seen.
+export const backFromSnooze = (agent) => Boolean(agent.snooze_ended ||
+  (agent.wake_id != null && agent.woke_turn != null && agent.woke_turn === agent.turn));
+export const isNew = (agent, wake) => backFromSnooze(agent) ? Boolean(wake) : agent.unseen;
 
 const pad = (n) => String(n).padStart(2, '0');
 export const localDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -81,7 +84,7 @@ const DOING = {
 // Send the board a request. The top bar spins while it's out. A request sent
 // in the background, its card already gone, reports a failure in the bar.
 export function post(path, body, { keepalive = false, background = false } = {}) {
-  const label = body?.suspend ? 'Suspending' : DOING[path] ?? 'Working';
+  const label = DOING[path] ?? 'Working';
   return track(label, async () => {
     const response = await fetch(path, {
       method: 'POST',

@@ -286,8 +286,9 @@ async function withLatest(row, overlord = false) {
     ...agent,
     role: agentRole(agent.folder, config.agentRoles),
     ...(await repliesOf(agent, overlord)),
-    // Woken from a snooze, and the user hasn't opened its tab since.
-    snooze_ended: agent.woke_turn != null && agent.woke_turn === agent.turn && agent.unseen,
+    // Opening its tab in Herdr marks the answer seen. The browser dismisses
+    // the wake reminder separately, with Got it.
+    snooze_ended: agent.woke_turn != null && agent.woke_turn === agent.turn,
   };
 }
 
@@ -311,7 +312,7 @@ async function snapshot() {
   // A snoozed fleet has no "snooze ended" flag yet.
   for (const fleet of fleets) if (fleet.snooze) for (const a of fleet.agents) a.snooze_ended = false;
   // Fleets closed to resume later: what the page shows of each.
-  const suspended = (await listSuspended(suspendedDir())).map(({ leads, ...record }) => ({
+  const suspended = (await listSuspended(suspendedDir())).map(({ leads, recovery, ...record }) => ({
     ...record,
     leads: leads.map(({ address, app, name, cwd, session }) => ({ address, app, name, cwd, session })),
   }));
@@ -402,7 +403,7 @@ async function wakeDue() {
     for (const fleet of current.fleets) {
       if (fleet.snooze?.until == null || fleet.snooze.until > Date.now() || !fleet.agents[0]) continue;
       try {
-        await run('bash', [overlord, 'wake', fleet.agents[0].address], env);
+        await run('bash', [overlord, 'wake', fleet.agents[0].address, '--if-snoozed', fleet.name], env);
         console.log(new Date().toISOString(), `woke "${fleet.snooze.name}"`);
         woke = true;
       } catch (error) {
@@ -1302,7 +1303,7 @@ async function fileEvents(url, req, res) {
   });
 }
 
-// Snooze (or suspend), wake, move or mark urgent a fleet, resume a suspended
+// Snooze, wake, move or mark urgent a fleet, resume a suspended
 // one, reopen a closed one, or forget either: POST /api/snooze, /api/wake,
 // /api/place, /api/urgent, /api/resume, /api/reopen or /api/forget.
 async function act(req, res, action) {
@@ -1316,19 +1317,14 @@ async function act(req, res, action) {
     return;
   }
   try {
-    // Suspending ends agents and waits for them; resuming starts them.
-    const slow = ['suspend', 'resume', 'reopen'].includes(args[0]);
+    // Resuming and reopening wait for agents to start.
+    const slow = args[0] === 'resume' || args[0] === 'reopen';
     const out = await run('bash', [overlord, ...args], await overlordEnv(), slow ? SLOW_ACTION_MS : undefined);
     console.log(new Date().toISOString(), `page: ${args.join(' ')}`);
     reply(res, 200, JSON.parse(out));
     schedule();
   } catch (error) {
-    const said = (error.stderr || error.message).replace(/^overlord: /, '').trim();
-    reply(res, 400, {
-      error: args[0] === 'suspend' && error.code === 4
-        ? "Something in it started working or waiting on you, so nothing was closed. Try again once it's quiet."
-        : said,
-    });
+    reply(res, 400, { error: (error.stderr || error.message).replace(/^overlord: /, '').trim() });
   }
 }
 

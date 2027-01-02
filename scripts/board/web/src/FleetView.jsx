@@ -92,7 +92,7 @@ function PaneTabs({ value }) {
 
 // An agent in the fleet, lead or worker: its conversation or its screen, and
 // a box to write to it.
-function Lead({ fleet, agent, sent, answered, onGotIt, now }) {
+function Lead({ fleet, agent, wake, answered, onGotIt, onReplying, now }) {
   const worker = !fleet.agents.includes(agent);
   const question = fleet.snooze ? null : questionOf(fleet, agent, answered);
   const shown = question && agent.latest === agent.reply?.text ? withoutQuestion(agent.latest) : agent.latest;
@@ -108,7 +108,7 @@ function Lead({ fleet, agent, sent, answered, onGotIt, now }) {
           </h2>
           {agent.title && <p className="text-xs text-muted-foreground">{agent.title}</p>}
         </div>
-        <StatePills agent={agent} snoozed={Boolean(fleet.snooze)} now={now} />
+        <StatePills agent={agent} snoozed={Boolean(fleet.snooze)} wake={wake} now={now} />
       </div>
       {question && <QuestionCallout question={question} from={agent.address} onGotIt={() => onGotIt(agent)} />}
       {showing === 'screen' ? (
@@ -124,13 +124,13 @@ function Lead({ fleet, agent, sent, answered, onGotIt, now }) {
         <MessageBox
           address={agent.address}
           agent={agent}
-          sent={sent.filter((m) => m.to === agent.address || (fleet.overlord && !m.to))}
           placeholder={fleet.overlord && !worker
             ? 'Message the Robot Overlord. ⌘ Enter sends.'
             : worker
               ? `Message ${agent.address} directly, as if typed in its pane. Its lead${agent.parent ? ` (${agent.parent})` : ''} won't know unless you tell it. ⌘ Enter sends.`
               : `Message ${agent.address}, as if typed in its tab. ⌘ Enter sends.`}
           now={now}
+          onSending={(_text, id) => onReplying(agent, id)}
         />
       )}
     </Card>
@@ -211,7 +211,7 @@ function Worker({ agent, now }) {
 
 // One fleet in full: its leads with their messages and screens, its workers,
 // and the controls for it.
-export function FleetView({ fleet, ticketLink, count, spinner, sent, onSnooze, onSchedule, onCloseFleet, answered, onGotIt, onMove, onUrgent, inNeeds = false, canTakeOff = false, onAddToNeeds, onRemoveFromNeeds, now }) {
+export function FleetView({ fleet, ticketLink, count, spinner, wakes, onSnooze, onSchedule, onCloseFleet, answered, onGotIt, onReplying, onMove, onUrgent, inNeeds = false, canTakeOff = false, nothingRunning = false, onAddToNeeds, onRemoveFromNeeds, now }) {
   const [picked, setPicked] = useState(null);
   const [renaming, setRenaming] = useState(false);
   const doneRenaming = useCallback(() => setRenaming(false), []);
@@ -258,7 +258,7 @@ export function FleetView({ fleet, ticketLink, count, spinner, sent, onSnooze, o
           {ticket && <a className="text-info hover:underline" href={`${ticketLink.baseUrl}${encodeURIComponent(ticket)}`} target="_blank" rel="noreferrer">· {ticket}{ticketLink.label ? ` in ${ticketLink.label}` : ''}</a>}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <AddToNeeds fleet={fleet} name={fleetName(fleet)} inNeeds={inNeeds} canTakeOff={canTakeOff} onAdd={onAddToNeeds} onRemove={onRemoveFromNeeds} />
+          <AddToNeeds fleet={fleet} name={fleetName(fleet)} inNeeds={inNeeds} canTakeOff={canTakeOff} nothingRunning={nothingRunning} onAdd={onAddToNeeds} onRemove={onRemoveFromNeeds} />
           <UrgentToggle fleet={fleet} onUrgent={onUrgent} />
           {movable && <Button size="sm" variant="outline" onClick={() => onSnooze(fleet)}><MoonStar />{fleet.snooze ? 'Wake or change' : 'Snooze'}</Button>}
           {movable && fleet.agents.some(isAgent) && <Button size="sm" variant="outline" title="Send this chat, or a branch of it, a message again and again" onClick={() => onSchedule(fleet)}><CalendarClock />Schedule</Button>}
@@ -279,7 +279,7 @@ export function FleetView({ fleet, ticketLink, count, spinner, sent, onSnooze, o
       <AgentTree fleet={fleet} selected={selected.address} onSelect={setPicked} now={now} />
       <FileList fleet={fleet} now={now} />
       {fleet.agents.includes(selected) || isAgent(selected)
-        ? <Lead key={selected.address} fleet={fleet} agent={selected} sent={sent} answered={answered} onGotIt={onGotIt} now={now} />
+        ? <Lead key={selected.address} fleet={fleet} agent={selected} wake={wakes.get(selected.address)} answered={answered} onGotIt={onGotIt} onReplying={onReplying} now={now} />
         : <Worker key={selected.address} agent={selected} now={now} />}
     </>
   );

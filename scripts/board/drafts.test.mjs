@@ -34,3 +34,20 @@ test("an answer being typed to an agent's prompt is kept apart from a message to
   drafts.set(answerDraftKey('t1f3', 'aaaa'), 'teal', 1000);
   assert.deepEqual([drafts.get(answerDraftKey('t1f3', 'aaaa'), 1500), drafts.get(draftKey('t1f3'), 1500), drafts.get(answerDraftKey('t1f3', 'bbbb'), 1500)], ['teal', '', '']);
 });
+
+test('An editor reads its legacy draft until that recipient gets a new stored value', () => {
+  const kept = storage();
+  kept.setItem('overlord-board.drafts', JSON.stringify({
+    'seed-lead': { text: 'Draft for seeds', at: 1000 },
+    'orchard-lead': { text: 'Draft for orchard', at: 1000 },
+  }));
+  const first = draftStore(kept);
+  const second = draftStore(kept);
+  assert.equal(first.get('seed-lead', 2000), 'Draft for seeds');
+  first.set('seed-lead', 'New seed draft', 2000);
+  second.set('orchard-lead', 'New orchard draft', 2000);
+  assert.equal(first.get('seed-lead', 2001), 'New seed draft');
+  assert.equal(second.get('orchard-lead', 2001), 'New orchard draft');
+  first.set('seed-lead', '', 3000);
+  assert.equal(second.get('seed-lead', 3001), '');
+});

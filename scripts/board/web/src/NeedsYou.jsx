@@ -15,6 +15,7 @@ import { fleetName } from './FleetTable.jsx';
 import { answerDraftKey, draftKey, drafts } from './drafts.js';
 import { PromptAnswer } from './PromptAnswer.jsx';
 import { UrgentMark } from './Urgent.jsx';
+import { CloseFleetButton } from './CloseDialog.jsx';
 
 // Scroll the table below to the fleet's row and mark it for a moment. A
 // click with a modifier key, or on a fleet the filters hide, follows the
@@ -27,12 +28,12 @@ function showRow(event, fleet) {
   flash(row);
 }
 
-export const LABEL = { blocked: 'Blocked', error: 'Error', question: 'Question', answer: 'New answer', added: 'Added by you', stay: 'Staying', sent: 'Awaiting answer', idle: 'Nothing running', editing: 'Editing' };
+export const LABEL = { blocked: 'Blocked', error: 'Error', question: 'Question', answer: 'New answer', woken: 'Snooze ended', added: 'Added by you', stay: 'Staying', sent: 'Awaiting answer', idle: 'Nothing running', editing: 'Editing' };
 // Red for stuck, amber for a question, blue for a new answer, as on the table;
 // grey for a fleet the user put there.
-export const TONE = { blocked: 'bg-destructive text-white', error: 'bg-destructive text-white', question: 'bg-warning text-white', answer: 'bg-info text-white', added: 'bg-muted-foreground text-background', stay: 'bg-primary text-primary-foreground', sent: 'bg-muted-foreground text-background', idle: 'bg-muted-foreground text-background', editing: 'bg-muted-foreground text-background' };
+export const TONE = { blocked: 'bg-destructive text-white', error: 'bg-destructive text-white', question: 'bg-warning text-white', answer: 'bg-info text-white', woken: 'bg-warning/15 text-amber-950 dark:text-amber-100', added: 'bg-muted-foreground text-background', stay: 'bg-primary text-primary-foreground', sent: 'bg-muted-foreground text-background', idle: 'bg-muted-foreground text-background', editing: 'bg-muted-foreground text-background' };
 
-function Need({ need, unfolded, onUnfold, sent, now, onGotIt, onReplying, onReplyFailed }) {
+function Need({ need, unfolded, onUnfold, sent, now, onGotIt, onReplying, onSnooze, onCloseFleet }) {
   const { fleet, agent, why, key, worker } = need;
   // A prompt read off the screen shows as its question and choices, without
   // the rest of the screen.
@@ -57,7 +58,7 @@ function Need({ need, unfolded, onUnfold, sent, now, onGotIt, onReplying, onRepl
   };
   // A prompt an agent is blocked on is answered with its choices, not a message.
   const canReply = isAgent(agent) && why !== 'blocked';
-  const when = why === 'question' || why === 'answer' ? need.at ?? agent.reply?.at ?? agent.since_ms : agent.since_ms;
+  const when = why === 'question' || why === 'answer' || why === 'woken' ? need.at ?? agent.reply?.at ?? agent.since_ms : agent.since_ms;
   const to = fleet.overlord ? undefined : agent.address;
   return (
     <li className={cn('need grid min-w-0 gap-1.5 border-t py-3 first:border-t-0 first:pt-1', `is-${why}`, !unfolded && 'folded py-2')}>
@@ -76,12 +77,19 @@ function Need({ need, unfolded, onUnfold, sent, now, onGotIt, onReplying, onRepl
           {fleet.overlord ? '' : <span className="prio font-normal text-muted-foreground">#{fleet.priority} </span>}{fleetName(fleet)}
         </a>
         <span className="text-xs text-muted-foreground"><span className="font-mono">{agent.address}</span> {worker ? `${agent.name ?? kindOf(agent)}, a worker` : kindOf(agent)}{when ? ` · ${agoText(when, now)}` : ''}</span>
-        <span className="need-actions ml-auto inline-flex items-center gap-1">
-          {canReply && !unfolded && <Button size="xs" variant="outline" onClick={open}>Reply</Button>}
+        <span className="need-actions ml-auto flex flex-wrap items-center gap-1">
+          {canReply && (!unfolded || why === 'idle') && <Button size="xs" variant="outline" onClick={open}>Reply</Button>}
+          {why === 'idle' && (
+            <>
+              <Button size="xs" variant="outline" onClick={() => onSnooze(fleet)}>Snooze</Button>
+              <CloseFleetButton fleet={fleet} size="xs" label="Close" onCloseFleet={onCloseFleet} />
+            </>
+          )}
           {canGotIt(why) && <GotIt onGotIt={() => onGotIt(agent, key)} />}
           <Button asChild size="xs" variant="ghost"><a href={`#/fleet/${fleet.id}`}>Open</a></Button>
         </span>
       </div>
+      {need.stalled && <p className="pl-7 text-sm text-muted-foreground">Your message hasn’t started the agent yet.</p>}
       {!unfolded && (text || promptLine) && (
         <button type="button" className="need-line block w-full min-w-0 truncate pl-7 text-left text-sm hover:text-info" title="Show all of it" onClick={open}>
           {promptLine || firstLine(question ?? text) || 'Show it'}
@@ -105,8 +113,7 @@ function Need({ need, unfolded, onUnfold, sent, now, onGotIt, onReplying, onRepl
             placeholder={fleet.overlord ? 'Reply to the Robot Overlord. ⌘ Enter sends.' : `Reply to ${agent.address}, as if typed in its tab. ⌘ Enter sends.`}
             now={now}
             autoFocus={focus}
-            onSending={() => onReplying(agent, key)}
-            onFailed={() => onReplyFailed(agent, key)}
+            onSending={(_text, id) => onReplying(agent, id, key)}
           />
         </div>
       )}
@@ -117,7 +124,7 @@ function Need({ need, unfolded, onUnfold, sent, now, onGotIt, onReplying, onRepl
 // The fleets waiting on the user, highest priority first: an agent blocked
 // or failed, a question it asked, or an answer the user hasn't read.
 // "3 new answers · 1 question": what a folded list holds.
-const COUNTED = [['blocked', 'blocked', 'blocked'], ['error', 'in error', 'in error'], ['question', 'question', 'questions'], ['answer', 'new answer', 'new answers'], ['added', 'added by you', 'added by you']];
+const COUNTED = [['blocked', 'blocked', 'blocked'], ['error', 'in error', 'in error'], ['question', 'question', 'questions'], ['answer', 'new answer', 'new answers'], ['woken', 'back from a snooze', 'back from a snooze'], ['added', 'added by you', 'added by you'], ['idle', 'with nothing running', 'with nothing running']];
 function summary(needs) {
   return COUNTED.map(([why, one, many]) => [needs.filter((n) => n.why === why).length, one, many])
     .filter(([count]) => count > 0)
@@ -152,7 +159,7 @@ export function useOpened(needs, loaded) {
 // The "Needs you" list, in the top bar's dropdown: a count and summary, then
 // one entry per agent waiting on the user (a lead, or a worker blocked on a prompt), urgent fleets first, then highest
 // priority first.
-export function NeedsYou({ needs, canFocus, showMenu, quiet, opened, unfold, sent, now, onGotIt, onReplying, onReplyFailed }) {
+export function NeedsYou({ needs, canFocus, showMenu, quiet, opened, unfold, sent, now, onGotIt, onReplying, onSnooze, onCloseFleet }) {
   // Entries coming and going move the others into place instead of jumping.
   const [list] = useSlide();
   return (
@@ -163,7 +170,7 @@ export function NeedsYou({ needs, canFocus, showMenu, quiet, opened, unfold, sen
         <span className="ml-auto text-xs text-muted-foreground">{quiet}</span>
         {showMenu}
         {canFocus && (
-          <Button asChild size="xs" title="Go through Needs you and fleets with nothing running">
+          <Button asChild size="xs" title="Go through Needs you one card at a time">
             <a href="#/focus"><Crosshair />Focus</a>
           </Button>
         )}
@@ -183,7 +190,8 @@ export function NeedsYou({ needs, canFocus, showMenu, quiet, opened, unfold, sen
                 onGotIt(agent, key);
               }}
               onReplying={onReplying}
-              onReplyFailed={onReplyFailed}
+              onSnooze={onSnooze}
+              onCloseFleet={onCloseFleet}
             />
           ))}
         </ul>
